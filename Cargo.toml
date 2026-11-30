@@ -53,6 +53,7 @@ wgpu = { version = "30", default-features = false, features = [
     "wgsl",
 ], optional = true }
 bytemuck = { version = "1.22", features = ["derive"], optional = true }
+# 0.13 requires Rust 1.95; keep the crate's 1.93 MSRV.
 parking_lot = { version = "0.12", optional = true }
 
 [features]
@@ -74,7 +75,7 @@ wgpu = ["dep:wgpu", "dep:bytemuck", "dep:parking_lot"]
 cuda = ["dep:cuda-core", "dep:parking_lot"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
-cuda-core = { version = "0.4", optional = true }
+cuda-core = { version = "0.5", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", default-features = false, features = ["std"], optional = true }

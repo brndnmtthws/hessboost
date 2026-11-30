@@ -177,15 +177,15 @@ fn offset_addr<T>(base: sys::CUdeviceptr, offset: usize) -> sys::CUdeviceptr {
 }
 
 /// Ranges of a device buffer.
-pub(super) trait Slice<T> {
+pub(super) trait BufferExt<T> {
     /// `range` of the buffer, for reading.
-    fn slice(&self, range: impl RangeBounds<usize>) -> View<'_, T>;
+    fn view(&self, range: impl RangeBounds<usize>) -> View<'_, T>;
     /// `range` of the buffer, for writing.
-    fn slice_mut(&mut self, range: impl RangeBounds<usize>) -> ViewMut<'_, T>;
+    fn view_mut(&mut self, range: impl RangeBounds<usize>) -> ViewMut<'_, T>;
 }
 
-impl<T> Slice<T> for DeviceBuffer<T> {
-    fn slice(&self, range: impl RangeBounds<usize>) -> View<'_, T> {
+impl<T> BufferExt<T> for DeviceBuffer<T> {
+    fn view(&self, range: impl RangeBounds<usize>) -> View<'_, T> {
         let r = bounds(range, self.len());
         View {
             addr: offset_addr::<T>(self.cu_deviceptr(), r.start),
@@ -194,7 +194,7 @@ impl<T> Slice<T> for DeviceBuffer<T> {
         }
     }
 
-    fn slice_mut(&mut self, range: impl RangeBounds<usize>) -> ViewMut<'_, T> {
+    fn view_mut(&mut self, range: impl RangeBounds<usize>) -> ViewMut<'_, T> {
         let r = bounds(range, self.len());
         ViewMut {
             addr: offset_addr::<T>(self.cu_deviceptr(), r.start),
@@ -434,7 +434,7 @@ impl StreamExt for CudaStream {
         self.context().bind_to_thread()?;
         // SAFETY: `dst` names `bytes` bytes of device memory of this
         // stream's context, borrowed for writing.
-        unsafe { cuda_core::simt::memory::memset_d8_async(dst.addr(), 0, bytes, self.cu_stream()) }
+        unsafe { cuda_core::memory::memset_d8_async(dst.addr(), 0, bytes, self.cu_stream()) }
             .map_err(Error::Driver)
     }
 
@@ -449,7 +449,7 @@ impl StreamExt for CudaStream {
         // SAFETY: `dst` holds at least `src.len()` elements; `src` stays
         // borrowed until the synchronization below has completed the copy.
         let queued = unsafe {
-            cuda_core::simt::memory::memcpy_htod_async(
+            cuda_core::memory::memcpy_htod_async(
                 dst.addr(),
                 src.as_ptr(),
                 size_of_val(src),
@@ -473,7 +473,7 @@ impl StreamExt for CudaStream {
         // until the synchronization below has completed the copy, and any
         // bytes of a device copy are valid `T`s (`DeviceCopy`).
         let queued = unsafe {
-            cuda_core::simt::memory::memcpy_dtoh_async(
+            cuda_core::memory::memcpy_dtoh_async(
                 dst.as_mut_ptr(),
                 src.addr(),
                 size_of_val(dst),

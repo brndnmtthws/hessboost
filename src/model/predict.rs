@@ -1529,10 +1529,10 @@ mod tests {
         for end in [3, count] {
             let ids = model.predict_leaf(data, ..end).unwrap();
             for r in 0..data.n_rows() {
-                for t in 0..end {
+                for (t, tree) in model.trees[..end].iter().enumerate() {
                     assert_eq!(
                         ids.as_slice()[r * end + t] as usize,
-                        model.trees[t].leaf_id_with(|f| data.get(r, f as usize))
+                        tree.leaf_id_with(|f| data.get(r, f as usize))
                     );
                 }
             }

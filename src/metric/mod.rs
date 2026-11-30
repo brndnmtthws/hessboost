@@ -292,7 +292,9 @@ simple_metric!(
 
 simple_metric!(
     /// Mean absolute error (`mae`).
-    Mae, "mae", crate::simd::absolute_error_sum
+    Mae,
+    "mae",
+    crate::simd::absolute_error_sum
 );
 
 simple_metric!(
@@ -300,12 +302,16 @@ simple_metric!(
     /// `-y·ln(max(p, ε)) − (1 − y)·ln(max(1 − p, ε))` with `ε = 1e-16` and a
     /// zero-coefficient term dropped. Predictions are probabilities, or raw
     /// margins for `binary:logitraw`, which are not clamped into `[0, 1]`.
-    LogLoss, "logloss", crate::simd::log_loss_sum
+    LogLoss,
+    "logloss",
+    crate::simd::log_loss_sum
 );
 
 simple_metric!(
     /// Binary classification error rate at threshold 0.5 (`error`).
-    ErrorRate, "error", crate::simd::classification_error_sum
+    ErrorRate,
+    "error",
+    crate::simd::classification_error_sum
 );
 
 simple_metric!(
@@ -323,12 +329,16 @@ simple_metric!(
 
 simple_metric!(
     /// Poisson negative log-likelihood (`poisson-nloglik`). Predictions are rates.
-    PoissonNLogLik, "poisson-nloglik", crate::simd::positive_nloglik_sum::<false>
+    PoissonNLogLik,
+    "poisson-nloglik",
+    crate::simd::positive_nloglik_sum::<false>
 );
 
 simple_metric!(
     /// Gamma negative log-likelihood (`gamma-nloglik`). Predictions are means.
-    GammaNLogLik, "gamma-nloglik", crate::simd::positive_nloglik_sum::<true>
+    GammaNLogLik,
+    "gamma-nloglik",
+    crate::simd::positive_nloglik_sum::<true>
 );
 
 /// Tweedie negative log-likelihood (`tweedie-nloglik`) with variance power

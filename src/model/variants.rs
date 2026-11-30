@@ -988,8 +988,8 @@ impl BoostedModel {
         {
             *m = b + bias;
         }
-        for f in 0..shared {
-            add(first, f, chunk.base[f]);
+        for (f, &x) in chunk.base[..shared].iter().enumerate() {
+            add(first, f, x);
         }
         for row in rest.chunks_exact_mut(width) {
             row.copy_from_slice(first);

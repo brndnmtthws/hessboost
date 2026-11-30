@@ -190,8 +190,7 @@ impl HistReuse {
             .map(|_| AtomicBool::new(false))
             .collect();
         let mut below_used = Vec::with_capacity(n_features);
-        for f in 0..n_features {
-            let used = &set.thresholds[f];
+        for (f, used) in set.thresholds[..n_features].iter().enumerate() {
             let (fs, fe) = cuts.feature_bins(f);
             if !cuts.is_categorical(f) {
                 for (i, flag) in bin_used[fs..fe].iter_mut().enumerate() {

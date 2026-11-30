@@ -195,9 +195,9 @@ impl Call {
                 host_rows: Pinned::new(&upload, shape.rows * shape.cols)?,
                 host_base: Pinned::new(&upload, shape.rows * shape.outputs)?,
                 host_out: Pinned::new(&download, shape.rows * shape.outputs)?,
-                uploaded: ctx.cuda.new_event(None)?,
-                computed: ctx.cuda.new_event(None)?,
-                downloaded: ctx.cuda.new_event(None)?,
+                uploaded: ctx.cuda.new_event_with_flags(None)?,
+                computed: ctx.cuda.new_event_with_flags(None)?,
+                downloaded: ctx.cuda.new_event_with_flags(None)?,
                 pending: None,
             })
         };

@@ -172,7 +172,7 @@ impl Recursion {
         } else if b == 0 {
             // Warm start: the first round boosts its trees in sequence.
             let mut running = vec![0.0; self.n];
-            for k in 0..s.parallel {
+            for (k, slot) in self.slots.iter_mut().enumerate() {
                 let offset: Vec<f64> = running.iter().map(|&v| s.truncate(v)).collect();
                 let preds = fit(RoundRequest {
                     index: 0,
@@ -182,7 +182,7 @@ impl Recursion {
                 })?;
                 let preds = preds.into_iter().next().unwrap_or_default();
                 add_rows(&mut running, &preds);
-                add_rows(&mut self.slots[k], &preds);
+                add_rows(slot, &preds);
             }
         } else {
             let inv = 1.0 / b as f64;

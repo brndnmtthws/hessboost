@@ -142,13 +142,13 @@ use crate::tree::hist::{
     CpuBackend, DeviceLoss, HistSlot, Histogram, HistogramBackend, NodeScan, Partitioned,
     RowEngine, RowRule, RowSplit, ScanRequest, Segment, SumOrder, sum_order, zeroed,
 };
-use cuda_core::simt::memory::{memcpy_dtoh_async, memcpy_htod_async};
+use cuda_core::memory::{memcpy_dtoh_async, memcpy_htod_async};
 use cuda_core::{
     CudaContext, CudaEvent, CudaFunction, CudaStream, DeviceBuffer, DeviceCopy, DriverError,
     IntoResult, PinnedHostBuffer, sys,
 };
 use diagnostics::NodeCounts;
-use driver::{Error, Launch, LaunchConfig, Memory, MemoryMut, Slice, StreamExt};
+use driver::{BufferExt, Error, Launch, LaunchConfig, Memory, MemoryMut, StreamExt};
 use parking_lot::{Mutex, MutexGuard};
 use rayon::prelude::*;
 use std::borrow::Cow;
@@ -1017,7 +1017,7 @@ impl<T: Plain> Pinned<T> {
         pool: Option<&Arc<PinnedPool>>,
     ) -> driver::Result<Self> {
         let ctx = stream.context();
-        let completion = ctx.new_event(None)?;
+        let completion = ctx.new_event_with_flags(None)?;
         let bytes = len
             .max(1)
             .checked_mul(size_of::<T>())
@@ -1837,7 +1837,7 @@ impl CudaHistBackend {
         let stream = &self.device.stream;
         match rows.first() {
             Some(&first) if run => {
-                let mut placed = dst.slice_mut(..rows.len());
+                let mut placed = dst.view_mut(..rows.len());
                 let mut launch = stream.launch_builder(&self.device.kernels.iota_rows);
                 launch.slice(&mut placed).arg(&first);
                 // SAFETY: a 1-D launch of one thread per row of `placed`.
@@ -1889,8 +1889,8 @@ impl CudaHistBackend {
             let stream = &self.device.stream;
             let pairs = 2 * self.n_rows;
             let (to_grad, to_hess) = (grad.unit_scale(), hess.unit_scale());
-            let gpair = state.gpair.slice(..pairs);
-            let mut units = state.units.slice_mut(..pairs);
+            let gpair = state.gpair.view(..pairs);
+            let mut units = state.units.view_mut(..pairs);
             let mut launch = stream.launch_builder(&self.device.kernels.stage_units);
             launch
                 .pairs(&gpair)
@@ -1916,15 +1916,15 @@ impl CudaHistBackend {
             &mut state.domain,
             &[0, u32::MAX, 1, 0, u32::MAX, 1],
         )?;
-        let gpair = state.gpair.slice(..2 * self.n_rows);
-        let mut domain = state.domain.slice_mut(..6);
+        let gpair = state.gpair.view(..2 * self.n_rows);
+        let mut domain = state.domain.view_mut(..6);
         let mut launch = stream.launch_builder(&device.kernels.grad_domain);
         launch.pairs(&gpair).slice(&mut domain);
         // SAFETY: a grid-stride launch of whole warps; reads `n_rows` pairs
         // and folds into six words.
         unsafe { launch.launch(device.grid(self.n_rows)) }?;
         let mut host = [0u32; 6];
-        stream.read_sync(&state.domain.slice(..6), &mut host)?;
+        stream.read_sync(&state.domain.view(..6), &mut host)?;
         state.staging.synced();
         Ok((
             SumDomain::from_device(host[0], host[1], host[2] != 0),
@@ -2123,7 +2123,7 @@ impl CudaHistBackend {
                     (Some(t), _) => {
                         let s = t[k] as usize;
                         stream.memset_zeros(
-                            &mut state.out.slice_mut(s * bins * 2..(s + 1) * bins * 2),
+                            &mut state.out.view_mut(s * bins * 2..(s + 1) * bins * 2),
                         )?;
                     }
                     (None, Dest::Into(out)) => out.fill(GradStats::default()),
@@ -2176,7 +2176,7 @@ impl CudaHistBackend {
                     let mut rows = vec![0u32; seg.len];
                     // Through the ring, `rows` is filled only from pieces
                     // already copied, so no copy into it outlives an error.
-                    let src = state.tree_rows.slice(seg.offset..seg.offset + seg.len);
+                    let src = state.tree_rows.view(seg.offset..seg.offset + seg.len);
                     state.ring.download(pool, stream, &src, &mut rows)?;
                     all.push(Cow::Owned(rows));
                 }
@@ -2192,7 +2192,7 @@ impl CudaHistBackend {
         // Strategy 1: exact integers, any tiling, into per-node accumulators.
         for batch in exact.chunks(MAX_GRID_Y) {
             fit(stream, &mut state.acc, batch.len() * bins * 2)?;
-            stream.memset_zeros(&mut state.acc.slice_mut(..batch.len() * bins * 2))?;
+            stream.memset_zeros(&mut state.acc.view_mut(..batch.len() * bins * 2))?;
             // Rows per tile: a small batch takes smaller tiles, so its (tile,
             // feature group) blocks still cover the SMs; integer sums do not
             // depend on the tiling.
@@ -2246,7 +2246,7 @@ impl CudaHistBackend {
             } else {
                 (&device.kernels.finalize_exact, work.len() / 2)
             };
-            let acc = state.acc.slice(..batch.len() * bins * 2);
+            let acc = state.acc.view(..batch.len() * bins * 2);
             let mut launch = stream.launch_builder(finalize);
             launch
                 .slice(&acc)
@@ -2285,7 +2285,7 @@ impl CudaHistBackend {
                 })
                 .collect();
             if state.row_ptr.is_some() {
-                stream.memset_zeros(&mut state.partials.slice_mut(..wave.len() * bins * 2))?;
+                stream.memset_zeros(&mut state.partials.view_mut(..wave.len() * bins * 2))?;
             }
             // Consecutive chunks of one node reduce together.
             let mut ranges: Vec<u32> = Vec::new();
@@ -2307,7 +2307,7 @@ impl CudaHistBackend {
             )?;
             self.launch_tiles(state, source, d_tiles, wave.len())?;
             let total_bins = bins as u64;
-            let partials = state.partials.slice(..wave.len() * bins * 2);
+            let partials = state.partials.view(..wave.len() * bins * 2);
             for batch in 0..(ranges.len() / 4).div_ceil(MAX_GRID_Y) {
                 let first = batch * MAX_GRID_Y;
                 let count = (ranges.len() / 4 - first).min(MAX_GRID_Y);
@@ -2337,7 +2337,7 @@ impl CudaHistBackend {
                 let wave = wave_chunks.min(segs - first);
                 let begin = seg.offset + first * seg_rows;
                 let end = (seg.offset + (first + wave) * seg_rows).min(seg.offset + seg.len);
-                stream.memset_zeros(&mut state.partials.slice_mut(..wave * bins * 2))?;
+                stream.memset_zeros(&mut state.partials.view_mut(..wave * bins * 2))?;
                 let State {
                     bins: dev_bins,
                     row_ptr,
@@ -2352,8 +2352,8 @@ impl CudaHistBackend {
                     ..
                 } = &mut *state;
                 let rows = match source {
-                    RowSource::Tree => tree_rows.slice(begin..end),
-                    RowSource::Upload(_) => uploaded.slice(begin..end),
+                    RowSource::Tree => tree_rows.view(begin..end),
+                    RowSource::Upload(_) => uploaded.view(begin..end),
                 };
                 let chunks = abi::Chunks {
                     n: (end - begin) as u64,
@@ -2394,8 +2394,8 @@ impl CudaHistBackend {
                 // each whole chunk; all listed rows and partials fit.
                 unsafe { launch.launch(config) }?;
                 let init = i32::from(w == 0);
-                let chain_partials = partials.slice(..wave * bins * 2);
-                let mut target = out.slice_mut(slot * bins * 2..(slot + 1) * bins * 2);
+                let chain_partials = partials.view(..wave * bins * 2);
+                let mut target = out.view_mut(slot * bins * 2..(slot + 1) * bins * 2);
                 let mut reduce = stream.launch_builder(&device.kernels.reduce_chains);
                 reduce
                     .pairs(&chain_partials)
@@ -2427,7 +2427,7 @@ impl CudaHistBackend {
                     let flat: Vec<f64> = hist.iter().flat_map(|b| [b.grad, b.hess]).collect();
                     stream.write_sync(
                         &flat,
-                        &mut state.out.slice_mut(s * bins * 2..(s + 1) * bins * 2),
+                        &mut state.out.view_mut(s * bins * 2..(s + 1) * bins * 2),
                     )?;
                 }
                 None => results[k] = Some(hist),
@@ -2682,7 +2682,7 @@ impl CudaHistBackend {
             unsafe { copy.launch(tiles_config) }?;
         }
         let n = splits.len();
-        let (lens, mut run_words) = left_len.slice_mut(..2 * n).split_at(n);
+        let (lens, mut run_words) = left_len.view_mut(..2 * n).split_at(n);
         let mut runs = stream.launch_builder(&device.kernels.route_runs);
         runs.raw_slice(d_segs, 2 * n)
             .slice(&*tree_rows)
@@ -2916,9 +2916,9 @@ impl RowEngine for CudaHistBackend {
         let chunks = seg.len.div_ceil(ROOT_CHUNK).max(1);
         let units = (|| -> driver::Result<Vec<i64>> {
             fit(stream, &mut state.totals, chunks * 2)?;
-            stream.memset_zeros(&mut state.totals.slice_mut(..chunks * 2))?;
+            stream.memset_zeros(&mut state.totals.view_mut(..chunks * 2))?;
             if seg.len > 0 {
-                let rows = state.tree_rows.slice(seg.offset..seg.offset + seg.len);
+                let rows = state.tree_rows.view(seg.offset..seg.offset + seg.len);
                 let (n, grain) = (seg.len as u64, ROOT_CHUNK as u64);
                 let mut launch = stream.launch_builder(&device.kernels.chunk_totals);
                 launch
@@ -2937,7 +2937,7 @@ impl RowEngine for CudaHistBackend {
                 unsafe { launch.launch(config) }?;
             }
             let mut units = vec![0i64; chunks * 2];
-            stream.read_sync(&state.totals.slice(..chunks * 2), &mut units)?;
+            stream.read_sync(&state.totals.view(..chunks * 2), &mut units)?;
             state.staging.synced();
             Ok(units)
         })();
@@ -3097,15 +3097,15 @@ impl RowEngine for CudaHistBackend {
             // are unweighted).
             let inputs = |rows: usize| {
                 (
-                    margins.slice(..rows),
-                    dev_labels.slice(..rows),
-                    dev_weights.map_or_else(|| dev_labels.slice(..0), |w| w.slice(..rows)),
+                    margins.view(..rows),
+                    dev_labels.view(..rows),
+                    dev_weights.map_or_else(|| dev_labels.view(..0), |w| w.view(..rows)),
                 )
             };
             match loss {
                 DeviceLoss::SquaredError { scale_pos_weight } => {
                     let (margins, labels, weights) = inputs(n);
-                    let mut gpair = state.gpair.slice_mut(..2 * n);
+                    let mut gpair = state.gpair.view_mut(..2 * n);
                     let mut launch = stream.launch_builder(&device.kernels.squared_error);
                     launch
                         .slice(&margins)
@@ -3126,7 +3126,7 @@ impl RowEngine for CudaHistBackend {
                     // path, here on the host.
                     if split.rows < n {
                         let mut tail = vec![0f32; n - split.rows];
-                        stream.read_sync(&margins.slice(split.rows..n), &mut tail)?;
+                        stream.read_sync(&margins.view(split.rows..n), &mut tail)?;
                         state.staging.synced();
                         let mut pairs = vec![GradPair::default(); tail.len()];
                         crate::simd::logistic_gradient(
@@ -3139,7 +3139,7 @@ impl RowEngine for CudaHistBackend {
                         );
                         let flat: Vec<f32> = pairs.iter().flat_map(|p| [p.grad, p.hess]).collect();
                         stream
-                            .write_sync(&flat, &mut state.gpair.slice_mut(2 * split.rows..2 * n))?;
+                            .write_sync(&flat, &mut state.gpair.view_mut(2 * split.rows..2 * n))?;
                         state.staging.synced();
                     }
                     if split.rows > 0 {
@@ -3150,7 +3150,7 @@ impl RowEngine for CudaHistBackend {
                             lanes: split.lanes as u32,
                         };
                         let (margins, labels, weights) = inputs(split.rows);
-                        let mut gpair = state.gpair.slice_mut(..2 * split.rows);
+                        let mut gpair = state.gpair.view_mut(..2 * split.rows);
                         let mut launch = stream.launch_builder(&device.kernels.logistic);
                         launch
                             .slice(&margins)
@@ -3336,7 +3336,7 @@ impl RowEngine for CudaHistBackend {
         let read = self
             .device
             .stream
-            .read_sync(&pool.slice(s * bins * 2..(s + 1) * bins * 2), &mut flat);
+            .read_sync(&pool.view(s * bins * 2..(s + 1) * bins * 2), &mut flat);
         self.ok(read)?;
         Some(
             flat.as_chunks::<2>()

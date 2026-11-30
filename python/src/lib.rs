@@ -48,8 +48,8 @@ mod train;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-#[pymodule(gil_used = false)]
-fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+#[pymodule(name = "_native", gil_used = false)]
+fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // A forked child moves to a thread pool of its own (POSIX only).
     let os = m.py().import("os")?;
     if os.hasattr("register_at_fork")? {

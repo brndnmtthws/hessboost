@@ -89,7 +89,7 @@ impl CudaHistBackend {
         slot: u32,
         hist: &[GradStats],
     ) -> Option<()> {
-        use super::driver::Slice;
+        use super::driver::BufferExt;
         let mut state = self.lock()?;
         if slot as usize >= state.pool_slots || hist.len() != self.total_bins {
             return None;
@@ -100,7 +100,7 @@ impl CudaHistBackend {
             Some(pool) => self
                 .device
                 .stream
-                .write_sync(&flat, &mut pool.slice_mut(offset..offset + flat.len())),
+                .write_sync(&flat, &mut pool.view_mut(offset..offset + flat.len())),
             None => Err(Error::Refused("no histogram slots reserved")),
         };
         self.ok(copied)

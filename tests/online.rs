@@ -880,8 +880,8 @@ fn approximate_from_model_refuses_leaves_other_parameters_made() {
 
 /// Online updates rebuild leaves as unit-divisor Newton steps, so averaged
 /// leaves cannot be admitted even when zero labels make the approximate
-/// leaf check agree. A one-member average stays resumable; a mixed continuation
-/// is refused when any later tree retains an average divisor.
+/// leaf check agree. A one-member average stays resumable; continuation keeps
+/// prior trees' averaged divisors and gives the new tree divisor `1`.
 #[test]
 fn from_model_refuses_averages_in_both_modes() {
     let d = rows(&[0.0; 4], 1, &[0.0; 4]);
@@ -907,15 +907,9 @@ fn from_model_refuses_averages_in_both_modes() {
 
     for mode in [OnlineParams::default(), OnlineParams::exact()] {
         assert!(OnlineModel::from_model(single.clone(), &p, &d, mode).is_ok());
-        let error = OnlineModel::from_model(averaged.clone(), &p, &d, mode).unwrap_err();
-        assert!(matches!(
-            error,
-            HessboostError::IncompatibleModel { what: "model", .. }
-        ));
-        assert!(
-            error
-                .to_string()
-                .contains("update the constituent models, then average")
+        assert_eq!(
+            incompatible_model(OnlineModel::from_model(averaged.clone(), &p, &d, mode)),
+            "model"
         );
         assert!(matches!(
             OnlineModel::from_model(continued.clone(), &p, &d, mode),

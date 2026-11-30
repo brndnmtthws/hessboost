@@ -141,7 +141,7 @@ def test_from_model_refuses_averages_even_with_zero_newton_leaves(mode: OnlineMo
     single = hessboost.Booster.average([member])
     OnlineModel.from_model(single, params, dtrain, mode)
     averaged = hessboost.Booster.average([member, member])
-    with pytest.raises(HessboostError, match="update the constituent models, then average"):
+    with pytest.raises(hessboost.IncompatibleModelError):
         OnlineModel.from_model(averaged, params, dtrain, mode)
 
 

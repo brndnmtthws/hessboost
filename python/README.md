@@ -466,6 +466,12 @@ The report counts kept nodes, regrown subtrees, and refreshed rows
 and its training data. Updates need `hist` depth-wise trees without
 constraints.
 
+An `OnlineModel` belongs to the process that created it. In a forked child,
+an inherited instance raises `HessboostError` on `update()`, `model`, and
+`data`; `num_row()` and `mode` still report the values inherited at fork.
+Train a new `OnlineModel` in the child, or use `from_model` with a `Booster`
+snapshot and the matching training data taken before the fork.
+
 Row weights (recency or importance weights) are honored: train on a
 weighted `DMatrix` and add rows with their weights, which every update sums
 into its gradient and Hessian statistics as `hessboost.train` does. Row and

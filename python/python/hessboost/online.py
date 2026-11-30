@@ -141,6 +141,13 @@ class OnlineModel:
     :class:`~hessboost.HessboostError`, from other threads and from the
     update's own callback alike; :meth:`num_row` and :attr:`mode` stay
     readable.
+
+    After ``fork``, :attr:`model`, :attr:`data` and :meth:`update` raise
+    :class:`~hessboost.HessboostError` on an inherited instance. Create a
+    new one in the child with :meth:`train` or :meth:`from_model`, using a
+    model snapshot and its matching training data for :meth:`from_model`.
+    :meth:`num_row` and :attr:`mode` remain readable on the inherited
+    instance and do not reflect later updates in the parent.
     """
 
     __module__ = "hessboost.online"
@@ -297,13 +304,14 @@ class OnlineModel:
         after ``update`` returns.
 
         Raises:
-            HessboostError: The model is being updated, or the change is
-                refused: out-of-range or repeated deletions, deleting every
-                row, additions without labels, with weights the training data
-                lacks or without those it has, with other metadata or other
-                features, (in the :class:`Approximate` mode) added values beyond the
-                training data's bins, or updated data retraining refuses
-                (such as labels outside the objective's domain).
+            HessboostError: The model is being updated, was inherited across
+                ``fork``, or the change is refused: out-of-range or repeated
+                deletions, deleting every row, additions without labels,
+                with weights the training data lacks or without those it
+                has, with other metadata or other features, (in the
+                :class:`Approximate` mode) added values beyond the training
+                data's bins, or updated data retraining refuses (such as
+                labels outside the objective's domain).
             ModelFormatError: The update overflows ``float32`` (extreme
                 labels or margins), as training refuses such a model.
             KeyboardInterrupt: The update was interrupted.
@@ -328,7 +336,11 @@ class OnlineModel:
     @property
     def model(self) -> Booster:
         """The current model (a new :class:`~hessboost.Booster` holding a
-        copy of it; later updates do not change it)."""
+        copy of it; later updates do not change it).
+
+        Raises :class:`~hessboost.HessboostError` during an update or in a
+        forked child that inherited this instance.
+        """
         return Booster._wrap(
             self._core.model, self._feature_names, self._feature_types, dict(self._categories)
         )
@@ -336,7 +348,11 @@ class OnlineModel:
     @property
     def data(self) -> DMatrix:
         """The current training data: the original rows minus deletions plus
-        additions, in update order (a copy)."""
+        additions, in update order (a copy).
+
+        Raises :class:`~hessboost.HessboostError` during an update or in a
+        forked child that inherited this instance.
+        """
         matrix = DMatrix.__new__(DMatrix)
         matrix._core = self._core.data
         matrix._feature_names = self._feature_names

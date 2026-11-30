@@ -1,12 +1,11 @@
-"""Fork safety: a child forked after the parent ran parallel native work
-predicts and trains instead of waiting on the parent's thread pool, whose
-threads do not exist in the child."""
+"""Fork safety of the native thread pool and process-local model state."""
 
 from __future__ import annotations
 
 import os
 import signal
 import sys
+import threading
 import time
 import warnings
 from collections.abc import Callable
@@ -16,7 +15,8 @@ import pytest
 
 import hessboost
 from conftest import regression
-from hessboost import DMatrix
+from hessboost import DMatrix, HessboostError
+from hessboost.online import Exact, OnlineModel
 
 pytestmark = [
     pytest.mark.skipif(not hasattr(os, "fork"), reason="os.fork is unavailable"),
@@ -70,3 +70,60 @@ def test_forked_child_predicts_and_trains() -> None:
     assert _wait(_fork(child)) == 0
     # The parent's pool still works after the fork.
     np.testing.assert_array_equal(booster.predict(x), expected)
+
+
+@pytest.mark.parametrize("updating", [False, True], ids=["idle", "updating"])
+def test_forked_child_refuses_inherited_online_model(updating: bool) -> None:
+    x, y = regression(rows=64)
+    dtrain = DMatrix(x, y)
+    params = {"max_depth": 2}
+    mode = Exact()
+    online = OnlineModel.train(params, dtrain, 2, mode)
+    snapshot = online.model, online.data
+
+    def child() -> None:
+        recovery = "create a new online model in the forked child"
+        for name in ("model", "data"):
+            with pytest.raises(HessboostError, match=recovery):
+                getattr(online, name)
+        with pytest.raises(HessboostError, match=recovery):
+            online.update(deletions=[0])
+        assert online.num_row() == 64
+        assert online.mode == mode
+
+        if updating:
+            fresh = OnlineModel.from_model(snapshot[0], params, snapshot[1], mode)
+        else:
+            fresh = OnlineModel.train(params, dtrain, 2, mode)
+        fresh.update(deletions=[1])
+        assert fresh.num_row() == fresh.data.num_row() == 63
+        assert fresh.model.num_boosted_rounds() == 2
+
+    if updating:
+        inside, resume = threading.Event(), threading.Event()
+
+        def callback(iteration: int) -> bool:
+            if iteration == 0:
+                # The update holds the state mutex until this callback returns.
+                inside.set()
+                assert resume.wait(2 * TIMEOUT)
+            return False
+
+        def update() -> None:
+            online.update(deletions=[0], callback=callback)
+
+        worker = threading.Thread(target=update, daemon=True)
+        worker.start()
+        try:
+            assert inside.wait(TIMEOUT)
+            assert _wait(_fork(child)) == 0
+        finally:
+            resume.set()
+            worker.join(TIMEOUT)
+        assert not worker.is_alive()
+    else:
+        assert _wait(_fork(child)) == 0
+        online.update(deletions=[0])
+
+    assert online.num_row() == online.data.num_row() == 63
+    assert online.model.num_boosted_rounds() == 2

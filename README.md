@@ -30,7 +30,7 @@ gradients and second derivatives (Newton boosting).
   same model on any thread count.
 - **Strict.** Invalid parameters and unsupported combinations fail loudly;
   nothing is silently ignored.
-- **Stable storage.** Models saved natively are forwards-compatible across releases.
+- **Stable storage.** Later hessboost releases load native models saved by 0.2.0 or newer.
 - **Modern modeling.** Built-in support for conformal intervals, Boulevard
   confidence bands, explainable boosting machines (EBMs), distributional
   boosting, SGLB uncertainty, tree-based diffusion, in-place updates, and

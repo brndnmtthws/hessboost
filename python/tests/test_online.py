@@ -131,6 +131,20 @@ def test_from_model_resumes_like_the_trained_online_model(mode: OnlineMode) -> N
         OnlineModel.from_model(loaded, {**PARAMS, "objective": "reg:logistic"}, dtrain)
 
 
+@pytest.mark.parametrize("mode", MODES)
+def test_from_model_refuses_averages_even_with_zero_newton_leaves(mode: OnlineMode) -> None:
+    """A zero-leaf average passes the approximate Newton-leaf check but
+    cannot be incrementally rebuilt without losing its member divisor."""
+    dtrain = DMatrix(np.zeros((4, 1), dtype=np.float32), np.zeros(4, dtype=np.float32))
+    params = {"tree_method": "hist", "max_depth": 2, "base_score": 0.0}
+    member = hessboost.train(params, dtrain, 2)
+    single = hessboost.Booster.average([member])
+    OnlineModel.from_model(single, params, dtrain, mode)
+    averaged = hessboost.Booster.average([member, member])
+    with pytest.raises(hessboost.IncompatibleModelError):
+        OnlineModel.from_model(averaged, params, dtrain, mode)
+
+
 def test_from_model_refuses_an_early_stopped_model() -> None:
     x, y = regression(rows=400)
     dtrain, dvalid = DMatrix(x[:300], y[:300]), DMatrix(x[300:], y[300:])

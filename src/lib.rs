@@ -161,6 +161,8 @@
 //!   an average when refreshed on new rows (`process_type=update` divides
 //!   the refreshed leaves by each tree's
 //!   [`leaf_divisor`](tree::RegTree::leaf_divisor)).
+//!   Online updates refuse averaged models; update the constituent models
+//!   first, then average.
 //! - **I/O:** libsvm/CSV loaders, native binary + JSON, XGBoost JSON and
 //!   UBJSON import/export ([XGBoost interchange](model#xgboost-interchange)),
 //!   LightGBM 4.x text model import

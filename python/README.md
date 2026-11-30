@@ -492,6 +492,9 @@ online.update(hessboost.DMatrix(X_new, y_new, weight=w_new), deletions=[0, 1])
 the samples it kept, so only `Exact()` resumes such a model (the
 approximate mode's leaf checks refuse it on a best-effort basis, not by
 recorded provenance).
+Online updates refuse averaged boosters in either mode: update constituent
+models first, then average; a one-member average with unit-divisor trees is
+resumable.
 
 ### Explainable boosting machines
 

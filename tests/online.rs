@@ -878,6 +878,46 @@ fn approximate_from_model_refuses_leaves_other_parameters_made() {
     assert!(OnlineModel::from_model(saved, &trained, online.data(), approximate).is_ok());
 }
 
+/// Online updates rebuild leaves as unit-divisor Newton steps, so averaged
+/// leaves cannot be admitted even when zero labels make the approximate
+/// leaf check agree. A one-member average stays resumable; continuation keeps
+/// prior trees' averaged divisors and gives the new tree divisor `1`.
+#[test]
+fn from_model_refuses_averages_in_both_modes() {
+    let d = rows(&[0.0; 4], 1, &[0.0; 4]);
+    let p = plain(2);
+    let trained = train(&p, &d, 2).unwrap();
+    let single = BoostedModel::average([&trained]).unwrap();
+    assert!(single.trees().iter().all(|tree| tree.leaf_divisor() == 1));
+    let averaged = BoostedModel::average([&trained, &trained]).unwrap();
+    assert!(averaged.trees().iter().all(|tree| tree.leaf_divisor() == 2));
+    assert!(
+        trained
+            .trees()
+            .iter()
+            .all(|tree| tree.nodes().last().unwrap().leaf_value == 0.0)
+    );
+    let continued = Trainer::new(&p, &d, 1)
+        .init_model(&averaged)
+        .train()
+        .unwrap()
+        .model;
+    assert_eq!(continued.trees()[0].leaf_divisor(), 2);
+    assert_eq!(continued.trees().last().unwrap().leaf_divisor(), 1);
+
+    for mode in [OnlineParams::default(), OnlineParams::exact()] {
+        assert!(OnlineModel::from_model(single.clone(), &p, &d, mode).is_ok());
+        assert_eq!(
+            incompatible_model(OnlineModel::from_model(averaged.clone(), &p, &d, mode)),
+            "model"
+        );
+        assert!(matches!(
+            OnlineModel::from_model(continued.clone(), &p, &d, mode),
+            Err(HessboostError::IncompatibleModel { what: "model", .. })
+        ));
+    }
+}
+
 /// Rows whose gradients are refreshed after a regrowth get the updated
 /// model's margins, accumulated tree by tree from the intercept as
 /// prediction does. At a large intercept a sum of the trees first rounds

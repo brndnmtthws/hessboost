@@ -627,7 +627,8 @@ request, not the docs.
   `EvalMetric::from_xgboost` (metric names and suffixes), `training/budget.rs`,
   and `training/online/mod.rs::check_supported`; SGLB and model shrinkage in
   `TrainingParams::validate_sglb` (static) and `training/sglb.rs::Sglb::resolve`
-  (posterior sampling's row count).
+  (posterior sampling's row count). `OnlineModel::from_model` also refuses any
+  non-unit leaf divisor in either mode; update member models before averaging.
   Budget mode, refresh, and binned training compare params against
   defaults plus an allow-list (`TrainingParams::refuse_changes_from`, over
   `changed_keys`, which destructures every field), so any new field is

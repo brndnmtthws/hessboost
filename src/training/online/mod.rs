@@ -111,6 +111,10 @@
 //! label bounds, or feature weights, and the approximate mode needs
 //! numerical features. Everything else is refused.
 //!
+//! [`OnlineModel::from_model`] refuses averaged models: update the constituent
+//! models first, then average. A one-member average with unit leaf divisors is
+//! resumable.
+//!
 //! # Memory
 //!
 //! The approximate mode caches, per tree, one gradient pair per row (and,
@@ -346,7 +350,10 @@ impl OnlineModel {
     /// Resume from a `model` trained with `params` on `data` (for example one
     /// loaded from a file), rebuilding the update state by replaying its
     /// trees over `data` (and, under sampling, training's draws: see
-    /// [Weights and sampling](self#weights-and-sampling)).
+    /// [Weights and sampling](self#weights-and-sampling)). Averaged models
+    /// (any tree with a non-unit [`RegTree::leaf_divisor`]) are refused: update
+    /// the constituent models first, then average. A one-member average with
+    /// unit divisors is resumable.
     ///
     /// # Errors
     ///
@@ -379,6 +386,13 @@ impl OnlineModel {
         // Training refuses metrics the objective cannot score before any
         // round; a resumed model gets the same check.
         configured_metrics(params, params.loss(1)?.as_ref())?;
+        if model.trees().iter().any(|tree| tree.leaf_divisor() != 1) {
+            return Err(HessboostError::incompatible_model(
+                "model",
+                "averaged models cannot be updated; update the constituent models, then average",
+            ));
+        }
+
         let categorical = model
             .trees()
             .iter()

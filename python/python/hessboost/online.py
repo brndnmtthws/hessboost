@@ -43,6 +43,8 @@ tree's sample with probability ``subsample``) and refuses
 :meth:`OnlineModel.from_model` replays training's draws, so after an
 approximate update under ``subsample`` only ``Exact()`` resumes the model
 (the approximate mode's leaf checks refuse it on a best-effort basis).
+It refuses averaged boosters in either mode: update the constituent models,
+then average them. A one-member average with unit-divisor trees is resumable.
 """
 
 from __future__ import annotations
@@ -216,7 +218,10 @@ class OnlineModel:
     ) -> Self:
         """Resumes from ``booster``, trained with ``params`` on ``dtrain``
         (for example one loaded from a file), rebuilding the update state by
-        replaying its trees over ``dtrain``. The GIL is released meanwhile.
+        replaying its trees over ``dtrain``. Averaged boosters are refused in
+        either mode; update the constituent models, then average them. A
+        one-member average with unit-divisor trees is resumable. The GIL is
+        released meanwhile.
 
         Raises:
             HessboostError: The refusals of :meth:`train`, or ``booster`` is

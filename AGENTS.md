@@ -302,10 +302,6 @@ other libraries, the CPU against each GPU backend, and opt-in modes against
 the defaults (`benches/training.rs`, `scripts/bench_xgb.py`). A change's
 before/after timings (`scripts/compare_benchmarks.py`) go in its pull
 request, not the docs.
-Online update admission refuses averaged models in either mode because
-incremental tree rebuilding uses unit-divisor Newton leaves; update
-constituent models first, then average. A one-member average with unit
-divisors remains resumable.
 
 ## Layout (`python/`)
 

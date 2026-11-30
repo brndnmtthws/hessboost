@@ -23,8 +23,10 @@ type Report = (usize, usize, usize);
 /// callback, instead of waiting behind it. The admitted update waits only
 /// for a read in progress, which holds the mutex briefly. The row count is
 /// readable throughout.
+/// In a forked child, only the row count is readable on an inherited model.
 #[pyclass(frozen, module = "hessboost._hessboost")]
 pub struct OnlineModel {
+    owner: u32,
     state: Mutex<online::OnlineModel>,
     /// Whether an update is admitted: set before its work is scheduled,
     /// cleared once it returns.
@@ -80,16 +82,27 @@ impl OnlineParams {
 impl OnlineModel {
     fn new(online: online::OnlineModel) -> Self {
         Self {
+            owner: std::process::id(),
             rows: AtomicUsize::new(online.data().n_rows()),
             updating: AtomicBool::new(false),
             state: Mutex::new(online),
         }
     }
 
+    fn check_owner(&self) -> PyResult<()> {
+        // A fork can catch even a detached read holding the mutex while
+        // `updating` is false. The thread that held it may be gone.
+        if self.owner != std::process::id() {
+            return Err(refuse("create a new online model in the forked child"));
+        }
+        Ok(())
+    }
+
     /// Admits an update unless one is admitted already, deciding on the
     /// caller's thread before any of the update's work is scheduled: a
     /// second update is refused at once instead of queued behind the first.
     fn admit(&self) -> PyResult<Admission<'_>> {
+        self.check_owner()?;
         self.updating
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| being_updated())?;
@@ -100,6 +113,7 @@ impl OnlineModel {
     /// poisoned lock (a panic mid-update) leaves the state unknown, so it is
     /// refused from then on.
     fn try_state(&self) -> PyResult<MutexGuard<'_, online::OnlineModel>> {
+        self.check_owner()?;
         if self.updating.load(Ordering::Acquire) {
             return Err(being_updated());
         }

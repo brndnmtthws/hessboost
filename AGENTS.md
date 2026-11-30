@@ -659,7 +659,11 @@ request, not the docs.
   pool runs inline on the callback thread (`pool::on_pool_thread`,
   `interruptible`) instead of waiting for a pool thread the callback holds;
   `tests/test_training.py` and `tests/test_online.py` check it on a
-  one-thread pool. Parameter mappings go
+  one-thread pool. Python `OnlineModel` checks its creator PID before
+  admitting an update or taking the read lock: even a detached reader
+  can leave an inherited mutex locked when no update is admitted. Create
+  a new instance in the child; only the atomic row count and Python mode
+  remain readable on the inherited instance. Parameter mappings go
   through `TrainingParams::from_xgboost`, the crate's one XGBoost
   boundary (also used by `tests/parity.rs` and the `train` fuzz target),
   so unknown keys are refused. `train(obj=...)` trains

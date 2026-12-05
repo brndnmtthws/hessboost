@@ -20,6 +20,8 @@ permissions:
 
 env:
   MISE_ENV: ci
+  # Keep ordinary Cargo incremental builds off. mbx manages eligible workspace
+  # crates' shared incremental state independently when GITHUB_ACTIONS is set.
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-D warnings"
@@ -46,12 +48,13 @@ env:
 # (`github-cache-mode: objects`) after a push to main, and each job restores
 # the latest entry of its `cache-generation` (the test jobs' pushes build
 # from scratch instead; see there). Those cover every target directory a
-# job builds in and every feature; the default `target` payload keeps only
-# the dependencies of the default features, which these `--all-features`
-# builds would compile again. `cache-links` also caches linked build scripts
-# and proc macros. The fuzz job and the Windows wheels cache their target
-# directories themselves: mbx does not cache the fuzz job's sanitizer
-# builds, and Windows builds without mbx.
+# job builds in and every feature; the default `target` payload keeps
+# one workspace's target tree. Object bundles also carry workspace crates'
+# packed incremental state for a changed-source rebuild at the same path.
+# `cache-links` includes linked build scripts and proc macros. Keep the
+# runner's writeback settings. The fuzz job and Windows wheels cache their
+# targets separately: sanitizer builds bypass mbx's cache, and Windows
+# builds without mbx.
 
 jobs:
   fmt:
@@ -92,18 +95,19 @@ jobs:
       # Linux-only).
       - if: runner.os == 'Linux'
         run: bash .github/scripts/install-cuda-headers.sh
-      - uses: jdx/mr-boxington-action@v1
+      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
         with:
+          raise-dirty-page-limits: false
           github-cache-mode: objects
           isolate-objects-cache: true
           cache-links: true
           cache-generation: clippy-${{ matrix.name }}
       # Lint levels (pedantic) live in Cargo.toml's [lints] table.
-      - run: mbx clippy --all-targets --all-features -- -D warnings
-      - run: mbx clippy --manifest-path python/Cargo.toml --all-targets -- -D warnings
+      - run: mise exec -- cargo clippy --all-targets --all-features -- -D warnings
+      - run: mise exec -- cargo clippy --manifest-path python/Cargo.toml --all-targets -- -D warnings
       # hessboost-python's opt-in `cuda` feature (Linux only).
       - if: runner.os == 'Linux'
-        run: mbx clippy --manifest-path python/Cargo.toml --all-targets --features cuda -- -D warnings
+        run: mise exec -- cargo clippy --manifest-path python/Cargo.toml --all-targets --features cuda -- -D warnings
 
   test:
     name: test (${{ matrix.name }})
@@ -140,8 +144,9 @@ jobs:
       # release gives hessboost's test and example binaries new file names;
       # a save after a restore would keep the old ones as well and grow by a
       # build per push. Pull requests restore main's latest entry.
-      - uses: jdx/mr-boxington-action@v1
+      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
         with:
+          raise-dirty-page-limits: false
           github-cache-mode: objects
           isolate-objects-cache: true
           cache-links: true
@@ -151,9 +156,9 @@ jobs:
       # The `ci` Cargo profile (Cargo.toml): opt-level 1 with debug
       # assertions, about ten times faster than `dev` for this suite.
       # nextest's own `--profile` would pick a nextest profile.
-      - run: mbx nextest run --cargo-profile ci --all-features ${{ matrix.targets }}
+      - run: mise exec -- cargo nextest run --cargo-profile ci --all-features ${{ matrix.targets }}
       # nextest does not run doctests.
-      - run: mbx test --doc --profile ci --all-features
+      - run: mise exec -- cargo test --doc --profile ci --all-features
 
   docs:
     name: docs
@@ -167,13 +172,14 @@ jobs:
       - uses: jdx/mise-action@v4
       # For `--features cuda` (see the clippy job).
       - run: bash .github/scripts/install-cuda-headers.sh
-      - uses: jdx/mr-boxington-action@v1
+      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
         with:
+          raise-dirty-page-limits: false
           github-cache-mode: objects
           isolate-objects-cache: true
           cache-links: true
           cache-generation: docs
-      - run: mbx doc --no-deps --all-features
+      - run: mise exec -- cargo doc --no-deps --all-features
 
   msrv:
     name: MSRV (1.93.0)
@@ -191,12 +197,14 @@ jobs:
           cache_key_prefix: mise-v1-msrv
       # For `--features cuda` (see the clippy job).
       - run: bash .github/scripts/install-cuda-headers.sh
-      - uses: jdx/mr-boxington-action@v1
+      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
         with:
+          raise-dirty-page-limits: false
           github-cache-mode: objects
           isolate-objects-cache: true
           cache-links: true
           cache-generation: msrv
+      # MISE_RUST_VERSION replaces the Rust tool entry, including mr_boxington.
       - run: mbx build --all-features
 
   parity:
@@ -207,8 +215,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: jdx/mise-action@v4
-      - uses: jdx/mr-boxington-action@v1
+      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
         with:
+          raise-dirty-page-limits: false
           github-cache-mode: objects
           isolate-objects-cache: true
           cache-links: true
@@ -231,7 +240,7 @@ jobs:
         run: uv run --with-requirements scripts/requirements-lightgbm.txt python scripts/gen_lightgbm_fixtures.py
       # One invocation builds both test binaries in one release build.
       - name: Train, import and cut parity; LightGBM import parity
-        run: mbx nextest run --test parity --test lightgbm_parity --release --run-ignored only --no-capture
+        run: mise exec -- cargo nextest run --test parity --test lightgbm_parity --release --run-ignored only --no-capture
       - name: Export parity (reload in XGBoost)
         run: uv run --with-requirements scripts/requirements-xgboost.txt python scripts/check_exports.py
       - run: uv cache prune --ci
@@ -247,15 +256,16 @@ jobs:
       # cargo-semver-checks builds the crate's rustdoc with `cuda` enabled
       # (see the clippy job).
       - run: bash .github/scripts/install-cuda-headers.sh
-      - uses: jdx/mr-boxington-action@v1
+      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
         with:
+          raise-dirty-page-limits: false
           github-cache-mode: objects
           isolate-objects-cache: true
           cache-links: true
           cache-generation: semver
       # Compares the public API against the latest crates.io release; fails
       # when Cargo.toml's version is too small a bump for the changes.
-      - run: mbx semver-checks --verbose
+      - run: mise exec -- cargo semver-checks --verbose
 
   fuzz:
     name: fuzz (smoke)
@@ -264,6 +274,9 @@ jobs:
       # mbx would otherwise put fuzz/target in its own cache directory and
       # leave a symlink, which the cache below would save instead.
       MBX_TARGET_VIEWS: "0"
+      # Parallel sanitizer runs and the later cache-save step use this tree.
+      MBX_GC_AUTO: "0"
+      MBX_SHARED_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -428,8 +441,9 @@ jobs:
           path: python/target
           key: python-target-${{ runner.os }}-${{ runner.arch }}-${{ matrix.wheel }}-${{ hashFiles('python/Cargo.lock', 'mise.lock') }}
       - if: runner.os != 'Windows'
-        uses: jdx/mr-boxington-action@v1
+        uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
         with:
+          raise-dirty-page-limits: false
           github-cache-mode: objects
           isolate-objects-cache: true
           cache-links: true
@@ -556,8 +570,9 @@ jobs:
       - uses: jdx/mise-action@v4
       # For `--features cuda` (see the clippy job).
       - run: bash .github/scripts/install-cuda-headers.sh
-      - uses: jdx/mr-boxington-action@v1
+      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
         with:
+          raise-dirty-page-limits: false
           github-cache-mode: objects
           isolate-objects-cache: true
           cache-links: true
@@ -588,8 +603,9 @@ jobs:
           persist-credentials: false
       # Rust, mbx, and uv from mise.toml (see the python job).
       - uses: jdx/mise-action@v4
-      - uses: jdx/mr-boxington-action@v1
+      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
         with:
+          raise-dirty-page-limits: false
           github-cache-mode: objects
           isolate-objects-cache: true
           cache-links: true
@@ -646,8 +662,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: jdx/mise-action@v4
-      - uses: jdx/mr-boxington-action@v1
+      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
         with:
+          raise-dirty-page-limits: false
           github-cache-mode: objects
           isolate-objects-cache: true
           cache-links: true
@@ -658,7 +675,7 @@ jobs:
           python3 scripts/prepare_forecasting.py --output fixtures/research-real \
             > research-results/preparation.jsonl
       - name: Build before measuring
-        run: mbx build --release --example research_forecasting
+        run: mise exec -- cargo build --release --example research_forecasting
       - name: Measure fit, prediction, size, and delayed calibration
         env:
           DATASET: ${{ matrix.dataset }}

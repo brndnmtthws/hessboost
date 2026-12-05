@@ -151,4 +151,6 @@ codegen-units = 1
 [profile.ci]
 inherits = "dev"
 opt-level = 1
+# Local ThinLTO at opt-level 1 prevents mbx from sharing rustc incremental state.
+lto = "off"
 debug = false

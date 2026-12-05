@@ -23,6 +23,8 @@ concurrency:
 env:
   MISE_ENV: ci
   CARGO_TERM_COLOR: always
+  # Keep release verification and packaging independent of shared rustc state.
+  MBX_SHARED_INCREMENTAL: "0"
 
 permissions:
   contents: read
@@ -78,11 +80,14 @@ jobs:
       # The CUDA 13 headers `--features cuda` builds with (see ci.yml).
       - if: runner.os == 'Linux'
         run: bash .github/scripts/install-cuda-headers.sh
-      - uses: jdx/mr-boxington-action@v1
+      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
         with:
+          raise-dirty-page-limits: false
+          # Generate any ignored build inputs from the tag's checkout.
+          restore-generated-files: false
           cache-generation: publish-test-${{ matrix.name }}
-      - run: mbx nextest run --all-features
-      - run: mbx test --doc --all-features
+      - run: mise exec -- cargo nextest run --all-features
+      - run: mise exec -- cargo test --doc --all-features
 
   python-wheels:
     name: Python wheels / ${{ matrix.name }}

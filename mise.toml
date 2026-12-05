@@ -1,6 +1,6 @@
 [tools]
 rust = { version = "1.100.1", profile = "minimal", components = "clippy,rustfmt", mr_boxington = true }
-mr-boxington = { version = "1.31.0", workflow = "release.yml@refs/heads/main" }
+mr-boxington = { version = "2.0.0", workflow = "release.yml@refs/heads/main" }
 uv = "0.13.10"
 # mise installs `cargo:` tools with cargo-binstall (prebuilt binaries) when
 # it is present, instead of compiling them.

@@ -204,7 +204,8 @@ jobs:
           isolate-objects-cache: true
           cache-links: true
           cache-generation: msrv
-      - run: mise exec -- cargo build --all-features
+      # MISE_RUST_VERSION replaces the Rust tool entry, including mr_boxington.
+      - run: mbx build --all-features
 
   parity:
     name: XGBoost and LightGBM parity

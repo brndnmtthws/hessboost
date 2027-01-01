@@ -59,6 +59,7 @@
 //!   (`dist:*` objectives).
 //! - [`metric`]: [`EvalMetric`](metric::EvalMetric) (the built-in metrics),
 //!   the `Metric` trait, `CustomMetric`.
+//! - [`competing_risks`]: discrete-time survival and cumulative incidence.
 //! - [`conformal`]: split-conformal and conformalized-quantile intervals,
 //!   and model-independent online score calibration ([`conformal::online`]).
 //! - [`inference`]: Boulevard boosting's confidence and prediction intervals
@@ -199,6 +200,8 @@
 //!   chosen round count
 //!   ([`CrossValidation::refit`](training::CrossValidation::refit)).
 //! - **Advanced & experimental methods (opt-in):**
+//!   - [`competing_risks`] fits a joint discrete-time model for mutually
+//!     exclusive first events with right censoring;
 //!   - split-conformal and conformalized-quantile intervals with
 //!     finite-sample marginal coverage ([`conformal`]);
 //!   - scalar/linear online score calibration with forecast-time receipts
@@ -355,6 +358,7 @@
 
 pub mod backend;
 mod check;
+pub mod competing_risks;
 pub mod config;
 pub mod conformal;
 pub mod data;

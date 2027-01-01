@@ -390,6 +390,7 @@
 //! [`save`]: BoostedModel::save
 //! [`load`]: BoostedModel::load
 
+pub mod adaptive;
 mod average;
 mod categories;
 pub mod compact;

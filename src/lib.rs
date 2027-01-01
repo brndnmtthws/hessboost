@@ -249,6 +249,8 @@
 //!     unlearning) for trained hist models, exact or approximate, on
 //!     row-weighted data and under row and column subsampling
 //!     ([`training::online`]);
+//!   - adaptive mixtures of scalar boosters or recorded predictions with
+//!     delayed labels and multiple loss half-lives ([`model::adaptive`]);
 //!   - distributional boosting (NGBoost / XGBoostLSS style): `dist:normal`,
 //!     `dist:lognormal`, `dist:gamma`, `dist:poisson`, `dist:negbinomial`,
 //!     `dist:student_t` (heavy-tailed location-scale with learned degrees of

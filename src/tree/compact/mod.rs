@@ -41,13 +41,14 @@
 //! For other shallow numeric trees, [`shallow`] can select between both
 //! subtrees' values across a full group in parallel.
 //!
-//! The single-row methods walk [`RowForest`] instead: shallow numeric trees
-//! as complete binary trees in heap order (see [`row`]), with this arena
-//! for the trees that layout cannot hold.
+//! The single-row methods walk shallow numeric trees as complete binary
+//! trees (see [`row`]), with this arena for the trees that layout cannot hold.
 
 mod row;
 mod shallow;
 
+#[cfg(target_arch = "aarch64")]
+pub(crate) use row::PackedForest;
 pub(crate) use row::{RowForest, RowWalk};
 
 use crate::tree::oblivious::{ArenaNode, SymmetricTables};

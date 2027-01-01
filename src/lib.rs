@@ -95,7 +95,9 @@
 //!   ([`transform_margins_into`](model::BoostedModel::transform_margins_into)).
 //!   On AArch64, NEON transposes dense rows into comparison keys for
 //!   batch prediction and routes training rows through small numeric trees
-//!   when their feature bins fit in bytes.
+//!   when their feature bins fit in bytes. The single-row methods can
+//!   walk eight shallow numeric trees at once with packed splits and
+//!   preweighted leaves, preserving the order of additions.
 //!   What-if prediction of rows that differ from one base row in a few
 //!   features, in one walk of each tree and bit for bit their rows'
 //!   predictions ([`RowVariants`](model::RowVariants),

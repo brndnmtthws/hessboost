@@ -97,6 +97,7 @@ fn row_predictions_allocate_nothing() {
     };
     let kinds = [
         kind("squared error", vec![], 8, 0),
+        kind("shallow numeric", vec![("max_depth", json!(4))], 173, 0),
         kind("wide rows", vec![("max_depth", json!(3))], 400, 0),
         kind(
             "rows wider than the stack keys",

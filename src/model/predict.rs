@@ -356,6 +356,10 @@ impl BoostedModel {
     /// trees for rows, without allocating. The intercepts are the model's: a
     /// row has no `base_margin`.
     ///
+    /// On AArch64, shallow single-output numeric models can use a packed
+    /// layout with preweighted leaves. For latency-sensitive use, make one
+    /// call when loading the model to build the row layout ahead of time.
+    ///
     /// # Errors
     ///
     /// [`HessboostError::DimensionMismatch`] when `row` does not hold one
@@ -539,9 +543,19 @@ impl BoostedModel {
             }
             return;
         }
+        let trees = self.iteration_trees(iterations);
+        #[cfg(target_arch = "aarch64")]
+        if k == 1
+            && let Some(packed) = self.layouts.packed.get_or_init(|| {
+                crate::tree::compact::PackedForest::new(&self.trees, |i| self.tree_weight(i))
+                    .map(Box::new)
+            })
+        {
+            out[0] = packed.margin(row, trees, self.base_score[0]);
+            return;
+        }
         out.copy_from_slice(&self.base_score[outputs.clone()]);
         let weight = |t| self.tree_weight(t);
-        let trees = self.iteration_trees(iterations);
         if outputs.len() == k {
             self.add_row_trees(row, trees, &outputs, weight, |_, _| {}, out);
         } else {
@@ -1516,6 +1530,36 @@ mod tests {
                 n_features: COLS,
             },
         )
+    }
+
+    #[test]
+    fn row_margins_follow_weight_and_tree_changes() {
+        let mut model = sparse_model(false);
+        for i in 0..19 {
+            model.push_tree_weighted(sparse_tree(i, false, false), 0.73);
+        }
+        // The initial model has a categorical split. Replace it with a
+        // numeric one so the AArch64 preweighted layout applies.
+        model.trees_mut()[1] = sparse_tree(251, false, false);
+        model.set_best_iteration(Some(16));
+        let row = [0.5; COLS];
+        let check = |m: &BoostedModel| {
+            let got = m.predict_margin_row(&row, Iterations::Best).unwrap();
+            let mut expected = m.base_scores()[0];
+            for (tree, weight) in m.trees().iter().zip(m.tree_weights()).take(17) {
+                expected += weight * tree.predict_dense(&row);
+            }
+            assert_eq!(got.to_bits(), expected.to_bits());
+            #[cfg(target_arch = "aarch64")]
+            assert!(m.layouts.packed.get().unwrap().is_some());
+            got
+        };
+        let first = check(&model);
+        model.scale_tree_weight(5, 0.2);
+        let scaled = check(&model);
+        assert_ne!(first, scaled);
+        model.trees_mut()[0] = RegTree::with_root(1.0);
+        assert_ne!(scaled, check(&model));
     }
 
     fn assert_scalar_oracle(model: &BoostedModel, data: &DMatrix) {

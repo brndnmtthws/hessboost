@@ -541,14 +541,18 @@ pub struct BoostedModel {
 }
 
 /// The prediction layouts of a [`BoostedModel`]'s trees, each built on
-/// first use: they depend on the trees alone (not on the tree weights),
-/// and are replaced by a default whenever the trees change.
+/// first use and replaced by a default whenever the trees change. The
+/// packed layout also depends on the tree weights.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TreeLayouts {
     /// Every tree's arena ([`CompactForest`]): batch and GPU prediction.
     compact: OnceLock<CompactForest>,
     /// The single-row methods' layout ([`RowForest`]).
     rows: OnceLock<RowForest>,
+    /// Single-output AArch64 row prediction, with preweighted leaves.
+    /// `None` inside the cell selects the general row layout.
+    #[cfg(target_arch = "aarch64")]
+    packed: OnceLock<Option<Box<crate::tree::compact::PackedForest>>>,
 }
 
 /// Per-tree contribution weights of a [`BoostedModel`]. Every format stores
@@ -851,6 +855,8 @@ impl BoostedModel {
     /// Multiply tree `i`'s contribution weight by `factor` (DART rescaling).
     pub(crate) fn scale_tree_weight(&mut self, i: usize, factor: f32) {
         self.tree_weights.scale(i, factor);
+        #[cfg(target_arch = "aarch64")]
+        self.layouts.packed.take();
     }
 
     /// Raw margin predictions that exclude the trees marked `true` in `dropped`
@@ -1336,6 +1342,8 @@ impl BoostedModel {
         let (tree_weights, base_score) =
             shrinkage.scaling(self.num_boost_rounds(), self.trees_per_iteration());
         self.tree_weights = TreeWeights::from_vec(tree_weights);
+        #[cfg(target_arch = "aarch64")]
+        self.layouts.packed.take();
         self.base_score = base_score;
         self.shrinkage = Some(shrinkage);
     }

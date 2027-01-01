@@ -20,7 +20,8 @@ gradients and second derivatives (Newton boosting).
 ## Why hessboost
 
 - **Fast.** Multi-core training with runtime-detected NEON and AVX2 kernels.
-  On AArch64, NEON also prepares dense rows for batch prediction.
+  On AArch64, NEON prepares dense rows for batch prediction, and single-row
+  prediction can walk eight shallow numeric trees at a time with packed splits.
   See [`docs/performance.md`](docs/performance.md).
 - **Lean on memory.** A matrix, its copies with other labels, and every
   training of them share one compact binned index, built once even for

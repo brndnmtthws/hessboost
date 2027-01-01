@@ -1,5 +1,9 @@
 //! The row methods' layout: shallow numeric trees as complete binary trees.
 //!
+//! AArch64 first tries a packed, level-wise walk for shallow single-output
+//! models (`row/packed.rs`). The general walk below also handles mixed
+//! depths, vector leaves and models that shrink between iterations.
+//!
 //! A single row has no other rows to overlap with, so its walk is bound by
 //! how fast one core descends many trees, and by the cache lines those
 //! trees occupy when it starts cold. [`RowForest`] cuts the ensemble into
@@ -44,6 +48,11 @@ use super::{CNode, CompactForest, NumericTest, RowKeys, key};
 use crate::tree::RegTree;
 use std::mem::size_of;
 use std::ops::Range;
+
+#[cfg(target_arch = "aarch64")]
+mod packed;
+#[cfg(target_arch = "aarch64")]
+pub(crate) use packed::PackedForest;
 
 /// Consecutive trees a complete chunk holds and a row walks in lockstep.
 const CHUNK: usize = 8;
@@ -682,6 +691,67 @@ mod tests {
             .collect()
     }
 
+    /// Every depth specialization and partial group, including weights,
+    /// missing values, short paths and exact threshold hits.
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn packed_margins_preserve_tree_order() {
+        let mut rng = Rng::new(23);
+        let weight = |t| [-0.375, 0.0, 0.1, 1.0, 1.75][t % 5];
+        let input = rows(&mut rng, 24, 19);
+        for depth in 1..=4 {
+            let mut trees: Vec<_> = (0..3 * CHUNK - 1)
+                .map(|t| random_tree(&mut rng, depth, 19, 1, if t % 2 == 0 { 0.0 } else { 0.3 }))
+                .collect();
+            trees[1] = RegTree::with_root(1.0);
+            let forest = PackedForest::new(&trees, weight).unwrap();
+            for row in &input {
+                for start in 0..=trees.len() {
+                    let mut expected = -0.0f32;
+                    for end in start..=trees.len() {
+                        if end > start {
+                            expected += weight(end - 1) * trees[end - 1].predict_dense(row);
+                        }
+                        let got = forest.margin(row, start..end, -0.0);
+                        assert_eq!(
+                            got.to_bits(),
+                            expected.to_bits(),
+                            "depth {depth} {start}..{end}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn packed_layout_respects_stack_and_padding_limits() {
+        let stumps = |feature| {
+            let mut tree = RegTree::with_root(1.0);
+            tree.expand(
+                0,
+                SplitRule::numeric(feature, f32::MIN, false),
+                ChildLeaf::new(-1.0, 1.0),
+                ChildLeaf::new(1.0, 1.0),
+            );
+            vec![tree; CHUNK]
+        };
+        let last = INLINE_KEYS / 2 - 1;
+        let mut trees = stumps(last as u32);
+        let packed = PackedForest::new(&trees, |_| 1.0).unwrap();
+        for value in [f32::MIN, f32::MAX, f32::NAN] {
+            let row = [value; INLINE_KEYS / 2];
+            let got = packed.margin(&row, 0..CHUNK, 0.0);
+            assert_eq!(got, trees[0].predict_dense(&row) * CHUNK as f32);
+        }
+        assert!(PackedForest::new(&stumps(last as u32 + 1), |_| 1.0).is_none());
+        trees[0] = chain(4, 1);
+        assert!(PackedForest::new(&trees, |_| 1.0).is_none());
+        trees[0] = chain(5, 1);
+        assert!(PackedForest::new(&trees, |_| 1.0).is_none());
+    }
+
     /// Irregular trees of every depth up to the limit, a depth per chunk so
     /// chunks pad to different depths, reach the leaves the trees do, for
     /// boundary and missing values.
@@ -931,5 +1001,15 @@ mod tests {
             .flat_map(|&a| probes.iter().map(move |&b| vec![a, b]))
             .collect();
         check_scalar(&trees, &rows);
+        #[cfg(target_arch = "aarch64")]
+        {
+            let packed = PackedForest::new(&trees, |_| 1.0).unwrap();
+            for row in &rows {
+                for (t, tree) in trees.iter().enumerate() {
+                    let margin = packed.margin(row, t..t + 1, 0.0);
+                    assert_eq!(margin, tree.predict_dense(row));
+                }
+            }
+        }
     }
 }

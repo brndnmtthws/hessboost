@@ -425,12 +425,16 @@ request, not the docs.
   (the one block of the extension: a read-only numpy buffer read in place
   behind `DMatrix(copy=False)`). Each block needs `// SAFETY:`.
 - **SIMD:** covers objective gradients (with their exponentials, sigmoids,
-  and softmax), metric sums, cut search (`count_le`), and SHAP's per-lane
+  and softmax), metric sums, cut search (`count_le`; four searches at once
+  for up to 256 numeric bins on AArch64), and SHAP's per-lane
   kernels (return-edge terms `shap_edge_terms`, child basis
   `shap_scaled_basis`/`shap_divided_basis`), with runtime dispatch falling
   back to `simd/scalar.rs` (also below minimum lengths and outside
   approximation ranges). Cut search and the SHAP kernels match scalar
-  exactly; transcendentals stay within `simd/tests.rs` tolerances.
+  exactly; transcendentals stay within `simd/tests.rs` tolerances. NEON
+  also transposes dense rows into prediction keys and routes training rows
+  by byte bins for small numeric trees (16 node ids per vector, preserving
+  the order of row visits).
   Prediction transforms (`model/transform.rs`) are never vectorized: every
   value (every row for softmax and the alpha-list transforms) goes through
   XGBoost's scalar `expf`, `common::Sigmoid` and `common::Softmax`, so a

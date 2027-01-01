@@ -14,6 +14,9 @@ use std::arch::aarch64::*;
 // not the stdarch in use marks these intrinsics safe, without lint overrides.
 // The compiler inlines these constant function pointers.
 
+mod prediction;
+pub(super) use prediction::{route_bytes, stage_lanes};
+
 pub(super) const VECTOR_WIDTH: usize = 4;
 // `objective::GRADIENT_BLOCK_ROWS`'s contract: its blocks start on vector blocks.
 const _: () = assert!(crate::objective::GRADIENT_BLOCK_ROWS.is_multiple_of(VECTOR_WIDTH));

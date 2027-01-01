@@ -59,7 +59,11 @@ impl<T: Subtree> Subtree for Split<T> {
     fn values(&self, group: &[[u32; LANES]]) -> [f32; LANES] {
         let mut a = self.first.values(group);
         let b = self.second.values(group);
-        let keys = &group[self.slot as usize / LANES];
+        // SAFETY: `CompactForest::accumulate` checks the tree's maximum
+        // feature against the group width before loading the tree. Each
+        // numeric slot addresses one full run of LANES keys of that
+        // feature; a repeated leaf reads slot zero.
+        let keys = unsafe { group.get_unchecked(self.slot as usize / LANES) };
         for j in 0..LANES {
             a[j] = if keys[j] > self.key { b[j] } else { a[j] };
         }

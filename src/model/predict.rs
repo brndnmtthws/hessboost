@@ -1185,6 +1185,19 @@ impl<'a> RowBlock<'a> {
                     }
                     return;
                 }
+                #[cfg(target_arch = "aarch64")]
+                if missing.is_nan()
+                    && let Some(dense) = source.dense_rows()
+                {
+                    lanes.resize(groups * FEATURE_LANES * n_cols, 0);
+                    if crate::simd::stage_lanes(|r| dense.row(start + r), n_cols, lanes) {
+                        scratch.clear();
+                        for r in groups * LANES..rows {
+                            scratch.extend_from_slice(dense.row(start + r));
+                        }
+                        return;
+                    }
+                }
                 lanes.clear();
                 lanes.resize(groups * FEATURE_LANES * n_cols, key(f32::NAN));
                 scratch.clear();
@@ -1599,6 +1612,38 @@ mod tests {
             }
             let borrowed = model.predict_margin_rows(&values, ..).unwrap();
             assert_eq!(borrowed, model.predict_margin(&dense, ..).unwrap());
+        }
+    }
+
+    #[test]
+    fn mapped_dense_keys_and_tail_match_a_packed_copy() {
+        let n = 320;
+        for width in [3, 4, 5, 17, 173] {
+            let values: Vec<_> = (0..n * width)
+                .map(|i| f32::from_bits((i as u32).wrapping_mul(2_654_435_761)))
+                .map(|v| if v.is_finite() { v } else { f32::NAN })
+                .collect();
+            let matrix = DMatrix::from_dense(&values, n, width).unwrap();
+            let map: Vec<_> = (0..n).map(|i| (i * 42) % n).collect();
+            let view = matrix.select_rows(&map).unwrap();
+            let packed: Vec<_> = map
+                .iter()
+                .flat_map(|&r| values[r * width..][..width].iter().copied())
+                .collect();
+            let mut block = RowBlock::new((&view).into());
+            for len in [256, 17, 15, 16, 31, 255, 1] {
+                block.load(7, len);
+                let got = block.lane_block(len).unwrap();
+                let (keys, tail) =
+                    crate::tree::compact::split_lanes(&packed[7 * width..][..len * width], width);
+                assert_eq!(got.lanes, keys);
+                assert!(
+                    got.tail
+                        .iter()
+                        .map(|v| v.to_bits())
+                        .eq(tail.iter().map(|v| v.to_bits()))
+                );
+            }
         }
     }
 

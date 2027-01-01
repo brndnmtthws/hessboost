@@ -1,6 +1,7 @@
 //! Runtime-dispatched numeric kernels for operations the compiler cannot
 //! auto-vectorize: objective gradients (with their exponentials, sigmoids,
-//! and softmax), metric sums, cut search, and SHAP's per-lane terms.
+//! and softmax), metric sums, cut search, binned row routing, prediction
+//! key staging, and SHAP's per-lane terms.
 //!
 //! Prediction transforms are not here: they apply the scalar functions
 //! ([`sigmoid_scalar`], [`softmax_scalar`], `f32::exp`) to every value, so a
@@ -182,7 +183,7 @@ macro_rules! dispatch_softmax {
 /// load's acquire ordering.
 #[cfg(target_arch = "aarch64")]
 #[inline]
-fn neon_available() -> bool {
+pub(crate) fn neon_available() -> bool {
     cfg!(target_feature = "neon") || *NEON_AVAILABLE
 }
 
@@ -190,6 +191,48 @@ fn neon_available() -> bool {
 #[inline]
 fn avx2_fma_available() -> bool {
     *AVX2_FMA_AVAILABLE
+}
+
+/// A numeric split of a tree whose node ids and local bins fit in bytes.
+#[cfg(target_arch = "aarch64")]
+#[derive(Clone, Copy)]
+pub(crate) struct ByteSplit {
+    pub(crate) id: u8,
+    pub(crate) left: u8,
+    pub(crate) right: u8,
+    pub(crate) limit: u32,
+    pub(crate) default_left: bool,
+}
+
+#[cfg(target_arch = "aarch64")]
+pub(crate) fn route_bytes(
+    split: ByteSplit,
+    column: crate::data::ghist::Column<'_, u8>,
+    first: usize,
+    ids: &mut [u8],
+) {
+    assert!(neon_available());
+    assert!(first.is_multiple_of(64) && ids.len().is_multiple_of(64));
+    let bins = &column.bins[first..][..ids.len()];
+    let missing = column.missing.map(|m| &m[first / 64..][..ids.len() / 64]);
+    // SAFETY: NEON detected, one bin per id and one bitmap word per 64 ids.
+    unsafe { aarch64::route_bytes(split, bins, missing, ids) };
+}
+
+/// Transpose and key full prediction groups in four-row vectors when
+/// possible. Return false to use the portable staging path.
+#[cfg(target_arch = "aarch64")]
+pub(crate) fn stage_lanes<'a>(
+    row: impl Fn(usize) -> &'a [f32],
+    n_cols: usize,
+    lanes: &mut [u32],
+) -> bool {
+    if n_cols < 4 || !neon_available() {
+        return false;
+    }
+    // SAFETY: NEON detected; the kernel checks the input row widths.
+    unsafe { aarch64::stage_lanes(row, n_cols, lanes) };
+    true
 }
 
 /// Hint the cache hierarchy that `value` will be read soon. A pure performance

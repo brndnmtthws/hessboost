@@ -20,6 +20,8 @@ CASES = {
     "row_depth4": ("row", 256, 173, 400, 4, 0.5, "partial", 10000, 0.5),
     "batch_depth2": ("predict", 10000, 157, 120, 2, 1, "partial", 10000),
     "batch_depth4": ("predict", 10000, 173, 400, 4, 0.5, "partial", 10000, 0.5),
+    "batch_depth4_short": ("predict", 10000, 173, 40, 4, 0.5, "partial", 10000, 0.5),
+    "bins_partial": ("bins", 40000, 173, 1, 4, 1, "partial", 40000),
     "train_wide_sampled": ("train", 20000, 128, 30, 6, 0.25, "dense", 20000),
     "train_wide_sampled_cold": ("train-cold", 20000, 128, 30, 6, 0.25, "dense", 20000),
     "train_wide_80pct": ("train", 20000, 128, 30, 6, 0.8, "dense", 20000),

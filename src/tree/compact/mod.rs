@@ -104,6 +104,10 @@ pub(crate) fn fill_lanes(lanes: &mut Vec<u32>, rows: &[f32], n_cols: usize) {
     if groups == 0 {
         return;
     }
+    #[cfg(target_arch = "aarch64")]
+    if crate::simd::stage_lanes(|r| &rows[r * n_cols..], n_cols, lanes) {
+        return;
+    }
     // Narrow groups already fit comfortably in L1. Keep their existing
     // staging path rather than paying the tile loop's extra bounds work.
     if n_cols <= 64 {
@@ -444,8 +448,13 @@ impl<'r, const N: usize> RowKeys<'r, N> {
     fn make(&mut self, len: usize) {
         let (pairs, _) = self.keys[..len].as_chunks_mut::<2>();
         for (pair, &v) in pairs.iter_mut().zip(self.row) {
-            pair[0].write(key(v));
-            pair[1].write(key(-v));
+            // Form both keys from one magnitude. Complement the negative
+            // key only, so both signs of zero get the positive key. The
+            // two masks vectorize with an interleaved store.
+            let positive = v.to_bits() | SIGN;
+            let valid = u32::from(!v.is_nan()).wrapping_neg();
+            pair[0].write((positive ^ u32::from(v < 0.0).wrapping_neg()) & valid);
+            pair[1].write((positive ^ u32::from(v > 0.0).wrapping_neg()) & valid);
         }
         self.made = true;
     }
@@ -1326,6 +1335,28 @@ mod tests {
                     "destination_capacity": lanes.capacity(),
                 })
             );
+        }
+    }
+
+    #[test]
+    fn row_keys_match_both_scalar_signs() {
+        let mut row = [0.0; 173];
+        for (i, v) in row.iter_mut().enumerate() {
+            *v = f32::from_bits((i as u32).wrapping_mul(2_654_435_761));
+        }
+        row[..8].copy_from_slice(&[
+            -0.0,
+            0.0,
+            f32::NAN,
+            f32::from_bits(0xff80_0001),
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::from_bits(1),
+            -f32::from_bits(1),
+        ]);
+        let mut keys = RowKeys::<512>::new(&row, row.len(), true);
+        for (&v, pair) in row.iter().zip(keys.get().unwrap().as_chunks::<2>().0) {
+            assert_eq!(*pair, [key(v), key(-v)]);
         }
     }
 

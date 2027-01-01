@@ -133,6 +133,9 @@ pub enum EvalMetric {
     /// Nonfinite labels/probabilities or probabilities outside `[0, 1]`
     /// evaluate to NaN.
     ExceedanceBrier(Thresholds),
+    /// Threshold-weighted CRPS on a finite exceedance grid
+    /// (`exceedance-twcrps`). See [`super::tail::TailGrid`].
+    ExceedanceTwCrps(super::tail::TailGrid),
     /// Cox proportional-hazards negative partial log-likelihood
     /// (`cox-nloglik`).
     CoxNLogLik,
@@ -198,6 +201,7 @@ impl EvalMetric {
             EvalMetric::Expectile(_) => "expectile",
             EvalMetric::ExceedanceLogLoss(_) => "exceedance-logloss",
             EvalMetric::ExceedanceBrier(_) => "exceedance-brier",
+            EvalMetric::ExceedanceTwCrps(_) => "exceedance-twcrps",
             EvalMetric::CoxNLogLik => "cox-nloglik",
             EvalMetric::AftNLogLik(_) => "aft-nloglik",
             EvalMetric::IntervalRegressionAccuracy => "interval-regression-accuracy",
@@ -274,6 +278,7 @@ impl EvalMetric {
             EvalMetric::ExceedanceBrier(thresholds) => {
                 Box::new(ExceedanceBrier::new(thresholds.clone())?)
             }
+            EvalMetric::ExceedanceTwCrps(grid) => Box::new(grid.metric()?),
             EvalMetric::CoxNLogLik => Box::new(CoxNLogLik),
             EvalMetric::AftNLogLik(aft) => {
                 Box::new(AftNLogLik::new(aft.distribution(), aft.scale() as f32))
@@ -292,7 +297,9 @@ impl EvalMetric {
             "mphe" => &["huber_slope"],
             "quantile" => &["quantile_alpha"],
             "expectile" => &["expectile_alpha"],
-            "exceedance-logloss" | "exceedance-brier" => &["exceedance_threshold"],
+            "exceedance-logloss" | "exceedance-brier" | "exceedance-twcrps" => {
+                &["exceedance_threshold"]
+            }
             "aft-nloglik" => &["aft_loss_distribution", "aft_loss_distribution_scale"],
             _ => &[],
         }
@@ -342,6 +349,10 @@ impl EvalMetric {
             "expectile" => EvalMetric::Expectile(source.expectiles()?),
             "exceedance-logloss" => EvalMetric::ExceedanceLogLoss(source.thresholds()?),
             "exceedance-brier" => EvalMetric::ExceedanceBrier(source.thresholds()?),
+            "exceedance-twcrps" => EvalMetric::ExceedanceTwCrps(super::tail::TailGrid::new(
+                source.thresholds()?,
+                source.exceedance_score_weight.to_vec(),
+            )?),
             "cox-nloglik" => EvalMetric::CoxNLogLik,
             "aft-nloglik" => EvalMetric::AftNLogLik(source.aft()?),
             "interval-regression-accuracy" => EvalMetric::IntervalRegressionAccuracy,
@@ -377,6 +388,7 @@ pub(crate) struct XgboostMetricSource<'a> {
     pub(crate) expectile_alpha: &'a [f64],
     /// `exceedance_threshold` (`exceedance-logloss`, `exceedance-brier`).
     pub(crate) exceedance_threshold: &'a [f64],
+    pub(crate) exceedance_score_weight: &'a [f64],
     /// `aft_loss_distribution` (`aft-nloglik`).
     pub(crate) aft_loss_distribution: AftDistribution,
     /// `aft_loss_distribution_scale` (`aft-nloglik`).
@@ -465,6 +477,7 @@ pub(crate) const DEFAULT_SOURCE: XgboostMetricSource<'static> = XgboostMetricSou
     quantile_alpha: &[],
     expectile_alpha: &[],
     exceedance_threshold: &[],
+    exceedance_score_weight: &[],
     aft_loss_distribution: AftDistribution::Normal,
     aft_loss_distribution_scale: 1.0,
     distribution: None,

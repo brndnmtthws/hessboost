@@ -134,7 +134,7 @@
 //!   parameters): regression (squared, squared-log, pseudo-Huber, smoothed
 //!   absolute, quantile/expectile lists), exceedance probabilities over a
 //!   threshold ladder (`reg:exceedance`: `P(y ≥ k_j)` per threshold, never
-//!   increasing in `j`), binary (logistic, logitraw, hinge)
+//!   increasing in `j`, optional `exceedance_weight` per output), binary (logistic, logitraw, hinge)
 //!   and multiclass, counts, LambdaMART and XE-NDCG ranking, survival (`survival:cox`,
 //!   `survival:aft` on censored bounds), plus custom losses
 //!   ([`Objective::Custom`](objective::Objective::Custom), e.g. a
@@ -149,7 +149,8 @@
 //! - **Metrics** ([`EvalMetric`](metric::EvalMetric), each with its own
 //!   parameters): rmse, rmsle, mae, mape, mphe, logloss, error, auc, aucpr,
 //!   mlogloss, merror, poisson/gamma/tweedie-nloglik, ndcg, map, pre,
-//!   quantile, expectile, exceedance-logloss, exceedance-brier, cox/aft-nloglik,
+//!   quantile, expectile, exceedance-logloss, exceedance-brier, exceedance-twcrps
+//!   ([`metric::tail`] also reports calibration and capped conditional means), cox/aft-nloglik,
 //!   interval-regression-accuracy, plus
 //!   a custom hook ([`Trainer::custom_metric`](training::Trainer::custom_metric),
 //!   reported after built-in metrics). XGBoost-compatible parameter dictionaries parse through

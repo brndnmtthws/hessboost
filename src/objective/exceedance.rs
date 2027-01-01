@@ -7,7 +7,8 @@
 //! label column. Output `j` is trained exactly as `binary:logistic` on the
 //! indicator `t_ij = 1` when `f64::from(y_i) ≥ k_j`, else `0`: the same
 //! sigmoid, Hessian floor, and sample weights, so its gradient pairs are
-//! bit for bit those of `binary:logistic` fitted to that indicator column.
+//! by default bit for bit those of `binary:logistic` fitted to that indicator
+//! column. Optional `exceedance_weight` scales both components before tree construction.
 //! The indicators are formed from the labels one threshold at a time; no
 //! `K`-column label matrix is built. Labels must be finite and one column
 //! wide.
@@ -35,7 +36,7 @@
 
 use super::{GradPair, LogisticLoss, Loss, Thresholds, check_label_domain, check_label_width};
 use crate::data::MetaInfo;
-use crate::error::Result;
+use crate::error::{HessboostError, Result};
 use crate::metric::EvalMetric;
 
 /// The `reg:exceedance` loss: `binary:logistic` per threshold on the
@@ -43,6 +44,7 @@ use crate::metric::EvalMetric;
 #[derive(Debug, Clone)]
 pub(crate) struct Exceedance {
     thresholds: Thresholds,
+    multipliers: Option<Vec<f32>>,
     /// `binary:logistic` at `scale_pos_weight = 1`, every output's loss.
     logistic: LogisticLoss,
 }
@@ -52,8 +54,14 @@ impl Exceedance {
     pub(crate) fn new(thresholds: Thresholds) -> Self {
         Exceedance {
             thresholds,
+            multipliers: None,
             logistic: LogisticLoss::default(),
         }
+    }
+
+    pub(crate) fn weighted(mut self, multipliers: Option<&[f32]>) -> Self {
+        self.multipliers = multipliers.map(<[f32]>::to_vec);
+        self
     }
 }
 
@@ -104,8 +112,9 @@ impl Loss for Exceedance {
             fill_indicators(&mut indicators, labels, threshold);
             self.logistic
                 .gradient(&margins, &indicators, weights, &mut pairs);
+            let scale = self.multipliers.as_ref().map_or(1., |w| w[j]);
             for (row, &pair) in out.chunks_exact_mut(k).zip(&pairs) {
-                row[j] = pair;
+                row[j] = GradPair::new(pair.grad * scale, pair.hess * scale);
             }
         }
     }
@@ -147,6 +156,15 @@ impl Loss for Exceedance {
     /// One finite label column: every output is fitted to it.
     fn validate_info(&self, info: &MetaInfo) -> Result<()> {
         check_label_width(info, 1)?;
+        if let (Some(scales), Some(weights)) = (&self.multipliers, info.weights) {
+            let largest = scales.iter().copied().fold(0.0, f32::max);
+            if weights.iter().any(|w| !(largest * w).is_finite()) {
+                return Err(HessboostError::invalid_data(
+                    "weights",
+                    "threshold-weighted row weight overflows",
+                ));
+            }
+        }
         check_label_domain(info, |y| !y.is_finite())
     }
 
@@ -309,6 +327,7 @@ mod tests {
         assert_eq!(objective.label_matrix(), LabelMatrix::Refused);
         let context = |n_targets| LossContext {
             n_targets,
+            exceedance_weight: None,
             max_delta_step: 0.0,
             shared_tree_seed: None,
             seed: 0,

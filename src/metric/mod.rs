@@ -40,6 +40,7 @@ mod factory;
 mod quantile;
 mod ranking;
 mod survival;
+pub mod tail;
 
 pub(crate) use factory::XgboostMetricSource;
 pub use factory::{Cutoff, EvalMetric};

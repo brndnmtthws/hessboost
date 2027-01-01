@@ -33,6 +33,10 @@ fn metric_keys(metric: &EvalMetric, objective: &Objective) -> Result<Vec<(&'stat
         EvalMetric::ExceedanceLogLoss(t) | EvalMetric::ExceedanceBrier(t) => {
             vec![("exceedance_threshold", json(t.values()))]
         }
+        EvalMetric::ExceedanceTwCrps(grid) => vec![
+            ("exceedance_threshold", json(grid.thresholds().values())),
+            ("exceedance_score_weight", json(grid.weights())),
+        ],
         EvalMetric::AftNLogLik(aft) => vec![
             ("aft_loss_distribution", json(aft.distribution())),
             ("aft_loss_distribution_scale", json(aft.scale())),
@@ -83,6 +87,7 @@ impl TrainingParams {
             seed,
             device,
             objective,
+            exceedance_weight,
             base_score,
             eval_metric,
             eta,
@@ -198,6 +203,9 @@ impl TrainingParams {
         set("seed", json(seed));
         set("device", json(device));
         set("objective", json(objective.name()));
+        if let Some(weights) = exceedance_weight {
+            set("exceedance_weight", json(weights));
+        }
         for (key, value) in objective_keys {
             set(key, value);
         }
@@ -298,6 +306,7 @@ impl TrainingParams {
             seed,
             device,
             objective,
+            exceedance_weight,
             base_score,
             eval_metric,
             eta,
@@ -346,6 +355,10 @@ impl TrainingParams {
         differs("seed", *seed == other.seed);
         differs("device", *device == other.device);
         differs("objective", *objective == other.objective);
+        differs(
+            "exceedance_weight",
+            *exceedance_weight == other.exceedance_weight,
+        );
         differs("base_score", *base_score == other.base_score);
         differs("eval_metric", *eval_metric == other.eval_metric);
         differs("eta", *eta == other.eta);

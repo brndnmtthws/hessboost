@@ -435,6 +435,12 @@ pub struct TrainingParams {
     /// each objective reads: `num_class`, `scale_pos_weight`,
     /// `tweedie_variance_power`, ...).
     pub objective: Objective,
+    /// Per-threshold multipliers on the gradient and Hessian of
+    /// `reg:exceedance`. One finite positive value per output. Defaults to
+    /// unit weights. These affect shared splits and effective regularization,
+    /// leaving the intercept, prediction transform and metrics unchanged.
+    /// Training only: supply again on continuation.
+    pub exceedance_weight: Option<Vec<f32>>,
     /// Global bias / initial prediction (in probability space where applicable).
     /// `None` means "estimate from the labels", matching modern XGBoost.
     /// XGBoost `base_score`.
@@ -656,6 +662,7 @@ impl Default for TrainingParams {
             objective: Objective::default(),
             base_score: None,
             eval_metric: Vec::new(),
+            exceedance_weight: None,
             eta: 0.3,
             gamma: 0.0,
             max_depth: NonZeroUsize::new(6),
@@ -997,9 +1004,24 @@ impl TrainingParams {
         )
     }
 
+    fn validate_exceedance_weight(&self) -> Result<()> {
+        if let Some(weights) = &self.exceedance_weight {
+            ensure(
+                "exceedance_weight",
+                matches!(&self.objective, Objective::Exceedance(grid) if grid.values().len() == weights.len()),
+                "requires reg:exceedance and one weight per threshold",
+            )?;
+            for &weight in weights {
+                positive("exceedance_weight", f64::from(weight))?;
+            }
+        }
+        Ok(())
+    }
+
     /// `base_score` and the objective settings its parameter structs cannot
     /// check alone.
     fn validate_objective_params(&self) -> Result<()> {
+        self.validate_exceedance_weight()?;
         if let Some(base_score) = self.base_score {
             ensure("base_score", base_score.is_finite(), "must be finite")?;
         }
@@ -1609,8 +1631,10 @@ impl TrainingParams {
     /// `n_targets > 1` for an objective that models one target per row
     /// (`invalid parameter "labels"`).
     pub fn loss(&self, n_targets: usize) -> Result<Arc<dyn Loss>> {
+        self.validate_exceedance_weight()?;
         self.objective.build_loss(&LossContext {
             n_targets,
+            exceedance_weight: self.exceedance_weight.as_deref(),
             max_delta_step: self.effective_max_delta_step(),
             shared_tree_seed: (self.multi_strategy == MultiStrategy::MultiOutputTree)
                 .then_some(self.seed),
@@ -1661,6 +1685,9 @@ pub struct TrainingParamsBuilder {
 }
 
 impl TrainingParamsBuilder {
+    setter!(/// Set the training multipliers of [`TrainingParams::exceedance_weight`].
+        exceedance_weight: Vec<f32> => Some(params.exceedance_weight));
+
     setter!(/// Set the booster kind.
         booster: BoosterKind => params.booster);
     /// Set the number of worker threads. `0` is refused at

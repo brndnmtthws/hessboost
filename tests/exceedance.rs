@@ -6,6 +6,7 @@
 //! XGBoost export refuses the model.
 
 use hessboost::config::MultiStrategy;
+use hessboost::metric::tail::{TailGrid, calibration, expected_shortfall};
 use hessboost::model::compact::CompactModel;
 use hessboost::objective::Thresholds;
 use hessboost::prelude::*;
@@ -20,6 +21,118 @@ const ROWS: usize = 600;
 
 const LADDER_3: [f64; 3] = [0.25, 0.75, 1.5];
 const LADDER_8: [f64; 8] = [0.05, 0.1, 0.25, 0.5, 0.75, 1.0, 1.5, 2.5];
+
+#[test]
+fn loss_and_score_weights_are_independent() -> Result<()> {
+    let d = data();
+    let mut p = params(&LADDER_3, MultiStrategy::MultiOutputTree);
+    let base = train(&p, &d, 4)?;
+    let grid = Thresholds::new(LADDER_3)?;
+    let score = EvalMetric::ExceedanceTwCrps(TailGrid::new(grid.clone(), vec![0., 0., 2.])?);
+    p.eval_metric.push(score.clone());
+    assert_eq!(
+        base.encode(ModelFormat::Binary)?,
+        train(&p, &d, 4)?.encode(ModelFormat::Binary)?
+    );
+    let unweighted = p.loss(1)?;
+    p.exceedance_weight = Some(vec![1., 2., 4.]);
+    let flat = p.to_xgboost()?;
+    assert_eq!(flat["exceedance_weight"], json!([1.0, 2.0, 4.0]));
+    assert_eq!(TrainingParams::from_xgboost(flat)?, p);
+    let pairs = |loss: &dyn hessboost::objective::Loss| {
+        let mut out = [hessboost::objective::GradPair::default(); 3];
+        loss.gradient(&[0.; 3], &[0.75], Some(&[0.5]), &mut out);
+        out
+    };
+    let before = pairs(unweighted.as_ref());
+    let after = pairs(p.loss(1)?.as_ref());
+    for (j, multiplier) in [1., 2., 4.].into_iter().enumerate() {
+        assert_eq!(after[j].grad, multiplier * before[j].grad);
+        assert_eq!(after[j].hess, multiplier * before[j].hess);
+    }
+    let fit = Trainer::new(&p, &d, 4).eval(&d, "test").train()?;
+    let pred = fit.model.predict(&d, ..)?;
+    assert_ne!(base.predict(&d, ..)?.as_slice(), pred.as_slice());
+    let report = calibration(&grid, pred.as_slice(), d.labels().unwrap(), None)?;
+    let actual = fit
+        .history
+        .last()
+        .unwrap()
+        .score("test", "exceedance-twcrps")
+        .unwrap();
+    assert!((actual - 0.75 * report[2].brier).abs() < 1e-12);
+    let ones = EvalMetric::ExceedanceTwCrps(TailGrid::new(grid.clone(), vec![1.; 3])?);
+    let eval = |metric: EvalMetric| -> Result<f64> {
+        Ok(metric
+            .build(3)?
+            .eval(&[1., 0.5, 0.25, 1., 1., 0.5], &[1., 2.], Some(&[3., 1.])))
+    };
+    assert_eq!(eval(ones)?, eval(EvalMetric::ExceedanceBrier(grid))?);
+    assert_eq!(eval(score)?, 0.75 * (3. * 0.0625 + 0.25) / 4.);
+    Ok(())
+}
+
+#[test]
+fn conditional_means_and_frequency_include_ties() -> Result<()> {
+    let k = Thresholds::new([-1., 1., 3., 9.])?;
+    let row = [1., 0.5, 0.25, 0.];
+    assert_eq!(
+        expected_shortfall(&k, &row)?,
+        [Some(2.), Some(4.), Some(6.), None]
+    );
+    assert_eq!(expected_shortfall(&k, &[0.5; 4])?, [Some(9.); 4]);
+    let p = [row, [1., 1., 0., 0.]].concat();
+    let s = calibration(&k, &p, &[1., 0.], Some(&[3., 1.]))?;
+    assert_eq!(
+        (s[1].predicted, s[1].observed, s[1].brier),
+        (0.625, 0.75, 0.4375)
+    );
+    assert_eq!(
+        common::invalid_data(expected_shortfall(&k, &[0., 0., 0., 1.])),
+        ("probabilities", None)
+    );
+    assert_eq!(
+        common::invalid_data(calibration(&k, &row, &[0.], Some(&[0.]))),
+        ("weights", None)
+    );
+    Ok(())
+}
+
+#[test]
+fn invalid_tail_weights_are_refused() -> Result<()> {
+    for w in [
+        vec![0.; 3],
+        vec![1.; 2],
+        vec![1., -1., 0.],
+        vec![f64::INFINITY; 3],
+    ] {
+        assert_eq!(
+            invalid_param(TailGrid::new(Thresholds::new(LADDER_3)?, w)),
+            "exceedance_score_weight"
+        );
+    }
+    assert_eq!(
+        invalid_param(TrainingParams::from_xgboost([(
+            "exceedance_score_weight",
+            json!([1.])
+        )])),
+        "exceedance_score_weight"
+    );
+    for w in [vec![0.; 3], vec![1.; 2], vec![f32::NAN; 3]] {
+        let mut p = params(&LADDER_3, MultiStrategy::OneOutputPerTree);
+        p.exceedance_weight = Some(w);
+        assert_eq!(invalid_param(p.validate()), "exceedance_weight");
+    }
+    assert_eq!(
+        invalid_param(
+            TrainingParams::builder()
+                .exceedance_weight(vec![1.])
+                .build()
+        ),
+        "exceedance_weight"
+    );
+    Ok(())
+}
 
 /// Four features and a right-skewed label: exponential noise scaled by the
 /// features, so the upper thresholds are reached by a thin tail.

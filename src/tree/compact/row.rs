@@ -245,17 +245,17 @@ impl RowForest {
         key_of: impl Fn(u16) -> u32,
     ) -> [usize; CHUNK] {
         let per = (1usize << depth) - 1;
-        let (keys, slots) = (&self.keys[..], &self.slots[..]);
+        let (keys, slots) = (&self.keys[splits..], &self.slots[splits..]);
         assert!(
-            (1..=CHUNK).contains(&count) && splits + count * per <= keys.len(),
+            (1..=CHUNK).contains(&count) && count * per <= keys.len(),
             "complete chunk outside the split arrays"
         );
-        // Lane `j` walks absolute split indices of its tree, which starts at
+        // Lane `j` walks chunk-relative indices of its tree, which starts at
         // `base[j]`: node `a`'s children `2a + 1 (+1)` are at
         // `2 * at + 1 - base[j] (+1)`.
         let mut base = [0usize; CHUNK];
         for (j, b) in base.iter_mut().enumerate() {
-            *b = splits + j.min(count - 1) * per;
+            *b = j.min(count - 1) * per;
         }
         let shift = base.map(|b| 1usize.wrapping_sub(b));
         let mut at = base;
@@ -280,6 +280,32 @@ impl RowForest {
             *a -= b + per;
         }
         at
+    }
+
+    /// Specialize full shallow chunks by depth: root offsets and lane
+    /// shifts are constants, and all leaf loads can overlap. Share this
+    /// unrolled walk across the different sinks.
+    #[inline(never)]
+    fn shallow_leaves<const DEPTH: u32>(
+        &self,
+        splits: usize,
+        leaves: usize,
+        keys: &[u32],
+    ) -> [u32; CHUNK] {
+        assert_eq!(keys.len(), self.features * 2);
+        let offsets = self.complete_leaves(DEPTH, splits, CHUNK, |slot| {
+            // SAFETY: every split slot is below `2 * self.features` and
+            // the row was keyed through the last feature.
+            unsafe { *keys.get_unchecked(usize::from(slot)) }
+        });
+        let stride = 1usize << DEPTH;
+        let words = &self.leaves[leaves..][..CHUNK * stride];
+        let mut values = [0; CHUNK];
+        for j in 0..CHUNK {
+            // SAFETY: lane j reached a slot in its own `stride` leaves.
+            values[j] = unsafe { *words.get_unchecked(j * stride + offsets[j]) };
+        }
+        values
     }
 }
 
@@ -392,7 +418,26 @@ impl<'a> RowWalk<'a> {
                     leaves,
                 } => {
                     let count = end - begin;
-                    let reached = match keys.get() {
+                    let keyed = keys.get();
+                    if let Some(keys) = keyed
+                        && t == begin
+                        && end <= range.end
+                        && count == CHUNK
+                        && (1..=4).contains(&depth)
+                    {
+                        let values = match depth {
+                            1 => layout.shallow_leaves::<1>(splits, leaves, keys),
+                            2 => layout.shallow_leaves::<2>(splits, leaves, keys),
+                            3 => layout.shallow_leaves::<3>(splits, leaves, keys),
+                            _ => layout.shallow_leaves::<4>(splits, leaves, keys),
+                        };
+                        for (j, value) in values.into_iter().enumerate() {
+                            sink(begin + j, Leaf::Complete(value));
+                        }
+                        t = end;
+                        continue;
+                    }
+                    let reached = match keyed {
                         // SAFETY: `slot < 2 * layout.features` (every complete
                         // slot, padding's `0` included: a padded chunk has a
                         // split), the keyed length (`layout.features <=
@@ -649,6 +694,38 @@ mod tests {
         let rows = rows(&mut rng, 200, 12);
         let forest = check_scalar(&trees, &rows);
         assert!(kinds(&forest).iter().all(|&k| k == "complete"));
+    }
+
+    #[test]
+    fn shallow_batch_and_row_walks_match_the_trees() {
+        use crate::tree::compact::{LANES, LaneBlock, split_lanes};
+
+        let mut rng = Rng::new(17);
+        let trees: Vec<_> = (1..=4)
+            .flat_map(|depth| std::iter::repeat_n(depth, 2 * CHUNK))
+            .map(|depth| random_tree(&mut rng, depth, 19, 1, 0.2))
+            .collect();
+        let input = rows(&mut rng, 16 * LANES + 7, 19);
+        check_scalar(&trees, &input);
+        let arena = CompactForest::from_trees(&trees);
+        let flat: Vec<f32> = input.iter().flatten().copied().collect();
+        let (lanes, tail) = split_lanes(&flat, 19);
+        let block = LaneBlock {
+            lanes: &lanes,
+            tail,
+            rows: input.len(),
+            n_cols: 19,
+        };
+        let mut got = vec![0.17; input.len()];
+        let mut expected = got.clone();
+        for (t, tree) in trees.iter().enumerate() {
+            let weight = rng.f32();
+            arena.accumulate(t, block, weight, &mut got, 1);
+            for (r, row) in input.iter().enumerate() {
+                expected[r] += weight * tree.predict_dense(row);
+                assert_eq!(got[r].to_bits(), expected[r].to_bits(), "tree {t} row {r}");
+            }
+        }
     }
 
     /// Single-leaf trees make a depth-0 chunk: no splits, one leaf each.

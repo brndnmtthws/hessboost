@@ -9,6 +9,7 @@
 //! halves histogram construction cost.
 
 pub(crate) mod quantized;
+mod sampled;
 mod walk;
 
 use crate::data::ghist::{Columns, GHistIndex};
@@ -368,8 +369,8 @@ pub enum DeviceLoss {
 ///
 /// Each bin's `f64` sum is a function of the rows alone, never of the
 /// thread count, so the serial and parallel builds agree bit for bit. A node
-/// below 8,192 rows, and a column-major index swept by feature (a
-/// contiguous row range, or any subset of an index of at most 2^18 rows),
+/// below 8,192 rows, and a dense index's contiguous row range or
+/// any subset of a dense index of at most 2^18 rows,
 /// add each bin's rows in ascending order: the plain chain XGBoost's
 /// single-threaded build forms. Every other node (a sparse index, or a row
 /// subset of a larger dense one) sums fixed blocks of about 4,096 rows,
@@ -379,6 +380,11 @@ pub enum DeviceLoss {
 /// differently from the chain, which XGBoost's threaded build does too
 /// (its per-thread buffers are reduced in thread order); inside it every
 /// grouping gives the chain's sum.
+///
+/// A tree that samples columns can build just its selected features. For
+/// blocked sums on wide matrices with byte-sized local bins, each worker
+/// reduces its features' blocks in order, including on matrices with missing
+/// entries. This avoids a full histogram per worker and a barrier per wave.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CpuBackend;
 
@@ -427,7 +433,7 @@ pub(crate) fn sum_order(dense: bool, index_rows: usize, len: usize, contiguous: 
     }
 }
 
-/// The feature columns [`CpuBackend`] sweeps by feature: a dense index's.
+/// The feature columns the unrestricted build sweeps: a dense index's.
 fn dense_columns(ghist: &GHistIndex) -> Option<Columns<'_>> {
     ghist.columns().filter(|_| ghist.is_dense())
 }
@@ -493,18 +499,25 @@ impl HistogramBackend for CpuBackend {
         out: &mut [GradStats],
         features: &[u32],
     ) {
-        let Some(columns) = dense_columns(ghist).filter(|_| features.len() < ghist.n_cols()) else {
+        let Some(columns) = ghist.columns().filter(|_| features.len() < ghist.n_cols()) else {
             self.build(ghist, rows, gpair, out);
             return;
         };
-        let range = contiguous_range(rows);
-        if sum_order(true, ghist.n_rows(), rows.len(), range.is_some()) != SumOrder::Chain {
-            // A feature sweep would reassociate this node's fixed blocks.
-            self.build(ghist, rows, gpair, out);
-            return;
+        let dense = ghist.is_dense();
+        let range = if dense { contiguous_range(rows) } else { None };
+        let order = sum_order(dense, ghist.n_rows(), rows.len(), range.is_some());
+        match (order, columns) {
+            (SumOrder::Chain, _) if dense => {
+                let rows = range.map_or(SweepRows::Subset(rows), SweepRows::Range);
+                walk::by_selected_features(ghist, columns, &rows, gpair, out, features);
+            }
+            (SumOrder::Blocked { grain }, Columns::U8(set))
+                if sampled::applies(ghist, rows, features) =>
+            {
+                sampled::build(ghist, set, rows, gpair, out, features, grain);
+            }
+            _ => self.build(ghist, rows, gpair, out),
         }
-        let rows = range.map_or(SweepRows::Subset(rows), SweepRows::Range);
-        walk::by_selected_features(ghist, columns, &rows, gpair, out, features);
     }
 
     fn build(&self, ghist: &GHistIndex, rows: &[u32], gpair: &[GradPair], out: &mut [GradStats]) {
@@ -627,6 +640,47 @@ mod tests {
     use crate::data::ghist::Bins;
     use crate::data::quantile::HistCuts;
 
+    fn check_selected(
+        ghist: &GHistIndex,
+        rows: &[u32],
+        gpair: &[GradPair],
+        features: &[u32],
+        restricted: bool,
+    ) {
+        let pool = |threads| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+        };
+        let mut expected = zeroed(ghist.total_bins());
+        pool(1).install(|| CpuBackend.build(ghist, rows, gpair, &mut expected));
+        let sentinel = GradStats::new(123.0, -456.0);
+        if restricted {
+            for f in 0..ghist.n_cols() {
+                if !features.contains(&(f as u32)) {
+                    let (start, end) = ghist.cuts().feature_bins(f);
+                    expected[start..end].fill(sentinel);
+                }
+            }
+        }
+        for threads in [1, 3, 4] {
+            let mut got = vec![sentinel; ghist.total_bins()];
+            pool(threads).install(|| {
+                CpuBackend.build_features(ghist, rows, gpair, &mut got, features);
+            });
+            for (i, (actual, want)) in got.iter().zip(&expected).enumerate() {
+                assert_eq!(
+                    (actual.grad.to_bits(), actual.hess.to_bits()),
+                    (want.grad.to_bits(), want.hess.to_bits()),
+                    "n={} rows={} threads={threads} bin={i}",
+                    ghist.n_rows(),
+                    rows.len()
+                );
+            }
+        }
+    }
+
     /// Restricted column sweeps keep the full backend's exact bits, including
     /// NaNs, cancellation, subset rows, and the large-index blocked fallback.
     #[test]
@@ -661,40 +715,9 @@ mod tests {
                 &all[..127],
                 &[3, 1, 3, 2],
             ] {
-                let mut expected = zeroed(ghist.total_bins());
-                let pool = |threads| {
-                    rayon::ThreadPoolBuilder::new()
-                        .num_threads(threads)
-                        .build()
-                        .unwrap()
-                };
-                pool(1).install(|| CpuBackend.build(&ghist, rows, &gpair, &mut expected));
-                for threads in [1, 4] {
-                    let sentinel = GradStats::new(123.0, -456.0);
-                    let mut got = vec![sentinel; ghist.total_bins()];
-                    pool(threads).install(|| {
-                        CpuBackend.build_features(&ghist, rows, &gpair, &mut got, &features);
-                    });
-                    let optimized =
-                        sum_order(true, n, rows.len(), contiguous_range(rows).is_some())
-                            == SumOrder::Chain;
-                    for f in 0..5 {
-                        let (start, end) = ghist.cuts().feature_bins(f);
-                        for i in start..end {
-                            let want = if optimized && !features.contains(&(f as u32)) {
-                                sentinel
-                            } else {
-                                expected[i]
-                            };
-                            assert_eq!(
-                                (got[i].grad.to_bits(), got[i].hess.to_bits()),
-                                (want.grad.to_bits(), want.hess.to_bits()),
-                                "n={n} rows={} threads={threads} feature={f} bin={i}",
-                                rows.len()
-                            );
-                        }
-                    }
-                }
+                let restricted = sum_order(true, n, rows.len(), contiguous_range(rows).is_some())
+                    == SumOrder::Chain;
+                check_selected(&ghist, rows, &gpair, &features, restricted);
             }
         }
     }
@@ -728,6 +751,40 @@ mod tests {
                     (b.grad.to_bits(), b.hess.to_bits())
                 );
             }
+        }
+    }
+
+    /// Compare the restricted feature sweep to the unrestricted row-block
+    /// build. Exercise both ends of the byte range, a missing whole column,
+    /// a partial last group of features and a short final block of rows.
+    #[test]
+    fn sampled_blocks_match_full_histogram_bits() {
+        let features = [0, 1, 3, 5, 8, 9, 11, 13, 15];
+        for missing in [true, false] {
+            let n = if missing { 32_001 } else { GATHER_MAX_ROWS + 1 };
+            let x = (0..n * 16)
+                .map(|i| {
+                    let (r, f) = (i / 16, i % 16);
+                    if missing && (f == 3 || (r + f) % 19 == 0) {
+                        f32::NAN
+                    } else if f == 0 {
+                        0.0
+                    } else {
+                        (r % 256) as f32
+                    }
+                })
+                .collect();
+            let data = DMatrix::from_dense_vec(x, n, 16).unwrap();
+            let ghist = GHistIndex::from_dmatrix(&data, HistCuts::from_dmatrix(&data, 256));
+            let rows: Vec<_> = (0..n as u32).filter(|r| r % 5 != 1).collect();
+            let mut gpair: Vec<_> = (0..n)
+                .map(|r| {
+                    let scale = 2f32.powi((r * 37 % 61) as i32 - 30);
+                    GradPair::new(if r % 3 == 0 { scale } else { -scale }, scale)
+                })
+                .collect();
+            gpair[37].grad = f32::from_bits(0x7fc0_1234);
+            check_selected(&ghist, &rows, &gpair, &features, true);
         }
     }
 

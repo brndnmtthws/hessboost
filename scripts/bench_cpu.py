@@ -11,8 +11,15 @@ import statistics
 import subprocess
 from pathlib import Path
 
-# operation, measured rows, features, rounds, depth, colsample, layout, training rows
+# operation, measured rows, features, rounds, depth, colsample, layout, training rows,
+# optional row subsample
 CASES = {
+    "train_partial_sampled": ("train", 320000, 173, 12, 4, 0.5, "partial", 320000, 0.5),
+    "row_stumps": ("row", 256, 157, 60, 1, 1, "partial", 10000),
+    "row_depth2": ("row", 256, 157, 120, 2, 1, "partial", 10000),
+    "row_depth4": ("row", 256, 173, 400, 4, 0.5, "partial", 10000, 0.5),
+    "batch_depth2": ("predict", 10000, 157, 120, 2, 1, "partial", 10000),
+    "batch_depth4": ("predict", 10000, 173, 400, 4, 0.5, "partial", 10000, 0.5),
     "train_wide_sampled": ("train", 20000, 128, 30, 6, 0.25, "dense", 20000),
     "train_wide_sampled_cold": ("train-cold", 20000, 128, 30, 6, 0.25, "dense", 20000),
     "train_wide_80pct": ("train", 20000, 128, 30, 6, 0.8, "dense", 20000),
@@ -66,7 +73,7 @@ def main():
     summaries = []
     with (args.output / "samples.jsonl").open("w") as raw:
         for case in args.cases:
-            op, rows, features, rounds, depth, colsample, layout, train_rows = CASES[case]
+            op, rows, features, rounds, depth, colsample, *options = CASES[case]
             expected = None
             for threads in args.threads:
                 timings = {name: [] for name in binaries}
@@ -80,8 +87,7 @@ def main():
                         depth,
                         colsample,
                         args.repeats,
-                        layout,
-                        train_rows,
+                        *options,
                     ]
                     result = subprocess.run(
                         [str(x) for x in cmd],

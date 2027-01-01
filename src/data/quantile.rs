@@ -913,7 +913,7 @@ mod tests {
 
     #[test]
     fn two_level_search_matches_bin_of() {
-        // Features with 257 cuts (full), 3 cuts (short), and a constant column.
+        // Features with a full table, a short table, and a constant column.
         let n = 5000;
         let mut x = vec![0f32; n * 3];
         for r in 0..n {

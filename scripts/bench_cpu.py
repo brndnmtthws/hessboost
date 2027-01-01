@@ -18,6 +18,7 @@ CASES = {
     "row_stumps": ("row", 256, 157, 60, 1, 1, "partial", 10000),
     "row_depth2": ("row", 256, 157, 120, 2, 1, "partial", 10000),
     "row_depth4": ("row", 256, 173, 400, 4, 0.5, "partial", 10000, 0.5),
+    "batch_stumps": ("predict", 10000, 157, 60, 1, 1, "partial", 10000),
     "batch_depth2": ("predict", 10000, 157, 120, 2, 1, "partial", 10000),
     "batch_depth4": ("predict", 10000, 173, 400, 4, 0.5, "partial", 10000, 0.5),
     "batch_depth4_short": ("predict", 10000, 173, 40, 4, 0.5, "partial", 10000, 0.5),

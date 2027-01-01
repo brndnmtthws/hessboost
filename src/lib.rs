@@ -93,6 +93,9 @@
 //!   quantiles) is transformed on its own, with XGBoost's scalar `expf`,
 //!   sigmoid, and softmax
 //!   ([`transform_margins_into`](model::BoostedModel::transform_margins_into)).
+//!   On AArch64, NEON transposes dense rows into comparison keys for
+//!   batch prediction and routes training rows through small numeric trees
+//!   when their feature bins fit in bytes.
 //!   What-if prediction of rows that differ from one base row in a few
 //!   features, in one walk of each tree and bit for bit their rows'
 //!   predictions ([`RowVariants`](model::RowVariants),

@@ -1151,8 +1151,8 @@ impl<'a> RowBlock<'a> {
                 *s = start;
                 let n_cols = *n_cols;
                 if let Some(slots) = slots {
-                    fill_selected_lanes(lanes, n_cols, rows, slots, |r, f| {
-                        data[(start + r) * n_cols + f]
+                    fill_selected_lanes(lanes, n_cols, rows, slots, f32::NAN, |r| {
+                        &data[(start + r) * n_cols..]
                     });
                 } else {
                     fill_lanes(
@@ -1174,14 +1174,17 @@ impl<'a> RowBlock<'a> {
                 let groups = rows / LANES;
                 *tail_start = groups * LANES;
                 if let (Some(slots), Some(dense)) = (slots, source.dense_rows()) {
-                    let value = |r, f| {
-                        let v = dense.row(start + r)[f];
-                        if v == missing { f32::NAN } else { v }
-                    };
-                    fill_selected_lanes(lanes, n_cols, rows, slots, value);
+                    fill_selected_lanes(lanes, n_cols, rows, slots, missing, |r| {
+                        dense.row(start + r)
+                    });
                     scratch.clear();
                     for r in groups * LANES..rows {
-                        scratch.extend((0..n_cols).map(|f| value(r, f)));
+                        scratch.extend(
+                            dense
+                                .row(start + r)
+                                .iter()
+                                .map(|&v| if v == missing { f32::NAN } else { v }),
+                        );
                     }
                     return;
                 }

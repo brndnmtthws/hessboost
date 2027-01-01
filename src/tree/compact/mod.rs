@@ -175,24 +175,33 @@ pub(crate) fn fill_lanes(lanes: &mut Vec<u32>, rows: &[f32], n_cols: usize) {
 /// lane layout. Every selected slot is overwritten; the others remain stale
 /// and must not be read by that forest. New slots are initialized, and the
 /// selection includes slot zero, which fixed-depth leaf self-loops read.
-pub(crate) fn fill_selected_lanes(
+pub(crate) fn fill_selected_lanes<'a>(
     lanes: &mut Vec<u32>,
     n_cols: usize,
     n_rows: usize,
     slots: &[u32],
-    value: impl Fn(usize, usize) -> f32,
+    missing: f32,
+    row: impl Fn(usize) -> &'a [f32],
 ) {
     let groups = n_rows / LANES;
     lanes.resize(groups * FEATURE_LANES * n_cols, 0);
     for (g, dst) in lanes.chunks_exact_mut(FEATURE_LANES * n_cols).enumerate() {
+        // Resolve a view's row map once per group. Gather the values
+        // before keying so the comparisons and stores vectorize.
+        let rows: [_; LANES] = std::array::from_fn(|i| &row(g * LANES + i)[..n_cols]);
         for &slot in slots {
             let slot = slot as usize;
             let feature = slot / FEATURE_LANES;
             let mask = if slot & LANES == 0 { 0 } else { SIGN };
-            for (lane, out) in dst[slot..slot + LANES].iter_mut().enumerate() {
-                let v = value(g * LANES + lane, feature);
-                *out = key(f32::from_bits(v.to_bits() ^ mask));
-            }
+            let values = rows.map(|r| r[feature]);
+            let keys = values.map(|v| {
+                if v == missing {
+                    0
+                } else {
+                    key(f32::from_bits(v.to_bits() ^ mask))
+                }
+            });
+            dst[slot..slot + LANES].copy_from_slice(&keys);
         }
     }
 }
@@ -1085,8 +1094,8 @@ impl CompactForest {
                     && tail.len() >= (rows - groups * LANES) * n_cols,
                 "row block holds fewer rows than requested"
             );
-            meta.check_width(n_cols);
             if let Some(symmetric) = symmetric {
+                meta.check_width(n_cols);
                 symmetric.accumulate(lanes, groups, FEATURE_LANES * n_cols, weight, out, stride);
             } else {
                 shallow::accumulate(
@@ -1506,8 +1515,8 @@ mod tests {
                 let values: Vec<f32> = (0..n_rows * n_cols)
                     .map(|i| probes[(i + i / n_cols + n_rows) % probes.len()])
                     .collect();
-                fill_selected_lanes(&mut lanes, n_cols, n_rows, slots, |r, f| {
-                    values[r * n_cols + f]
+                fill_selected_lanes(&mut lanes, n_cols, n_rows, slots, f32::NAN, |r| {
+                    &values[r * n_cols..]
                 });
                 let groups = n_rows / LANES;
                 assert_eq!(lanes.len(), groups * FEATURE_LANES * n_cols);

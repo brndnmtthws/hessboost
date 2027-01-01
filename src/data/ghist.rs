@@ -1151,6 +1151,13 @@ mod tests {
         vec![
             ("dense", dense(2500, 6, 0, false), 256),
             ("missing", dense(2500, 6, 30, false), 256),
+            (
+                "mapped dense rows",
+                dense(1500, 5, 30, true)
+                    .select_rows(&(0..2051).map(|r| r * 37 % 1500).collect::<Vec<_>>())
+                    .unwrap(),
+                255,
+            ),
             ("missing, ragged rows", dense(2049 + 37, 5, 30, false), 256),
             ("mostly missing", dense(2500, 6, 80, false), 256),
             ("categorical", dense(2500, 6, 30, true), 256),

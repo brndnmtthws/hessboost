@@ -439,8 +439,8 @@ request, not the docs.
   value (every row for softmax and the alpha-list transforms) goes through
   XGBoost's scalar `expf`, `common::Sigmoid` and `common::Softmax`, so a
   prediction never depends on its batch, and `predict` is bit for bit the
-  transform of `predict_margin`. Split search, histograms, and prediction
-  are scalar, follow XGBoost's `f32` operation order, and their optimized
+  transform of `predict_margin`. Split search, histogram accumulation, and
+  prediction preserve XGBoost's scalar `f32` operation order, and their optimized
   paths must stay bit-identical to the plain ones. Data-dependent tree-walk
   steps go through `step_if_greater` (AArch64 `cmp` + `cinc`): LLVM lowers
   the plain select to a branch that random rows mispredict.

@@ -2,7 +2,7 @@
 //! by [cuda-oxide](https://nvidia.github.io/cuda-rust/cuda-oxide/).
 //!
 //! This crate is not part of hessboost's build. `build.sh` compiles it with
-//! `cargo oxide build` (cuda-oxide's codegen backend on the nightly in
+//! `cargo oxide build` (cuda-oxide's codegen backend on the toolchain in
 //! `rust-toolchain.toml`) twice: the `train` feature's kernels into
 //! `../src/backend/cuda/training.ptx`, the `predict` feature's into
 //! `prediction.ptx` next to it. The backend embeds both, and the driver

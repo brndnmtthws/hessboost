@@ -8,9 +8,9 @@ backend = "cargo:cargo-fuzz"
 specifiers = ["0.13.2"]
 
 [[tools.rust]]
-version = "nightly-2026-09-22"
+version = "nightly-2027-01-01"
 backend = "core:rust"
-specifiers = ["nightly-2026-09-22"]
+specifiers = ["nightly-2027-01-01"]
 
 [tools.rust.options]
 profile = "minimal"

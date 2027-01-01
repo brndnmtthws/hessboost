@@ -174,7 +174,7 @@ def test_shrinkage_record() -> None:
     expected = booster.predict(x[:20], output_margin=True)
     for row, want in zip(float32_rows(x[:20]), expected, strict=True):
         margin = info.shrinkage.base_margins.copy()
-        for i, factor in enumerate(factors):
+        for i, factor in enumerate(factors.flat):
             if factor != 1:
                 margin = (margin.astype(np.float64) * factor).astype(np.float32)
             tree = info.trees[i]

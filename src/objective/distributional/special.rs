@@ -924,7 +924,7 @@ mod tests {
     #[test]
     fn digamma_and_trigamma_match_reference_values() {
         // ψ(1) = -γ, ψ(1/2) = -γ - 2 ln 2, ψ'(1) = π²/6, ψ'(1/2) = π²/2.
-        let euler = 0.577_215_664_901_532_9;
+        let euler = std::f64::consts::EULER_GAMMA;
         assert!(close(digamma(1.0), -euler, 1e-14));
         assert!(close(digamma(0.5), -euler - 2.0 * 2f64.ln(), 1e-14));
         assert!(close(trigamma(1.0), PI * PI / 6.0, 1e-14));

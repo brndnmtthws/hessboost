@@ -12,8 +12,9 @@ path = "src/lib.rs"
 [dependencies]
 # cuda-oxide's device crate. `build.sh` builds the codegen backend from this
 # same revision (cargo-oxide resolves it through Cargo.lock), so the pin here,
-# `rust-toolchain.toml`'s nightly, and mise.toml's cargo-oxide move together.
-cuda-device = { git = "https://github.com/NVIDIA/cuda-rust", rev = "a73ec6ef7fe2922c93f5d1e1f2e3de67c891a760" }
+# `rust-toolchain.toml`'s Rust version, and mise.toml's cargo-oxide move together.
+# cuda-oxide/v0.5.0
+cuda-device = { git = "https://github.com/NVIDIA/cuda-rust", rev = "32b93c104dc6e6445a9884f8e16f4862f2da951f" }
 
 # cuda-oxide writes one PTX module per crate build: `build.sh` builds the
 # training kernels and the prediction kernels separately, so that a
@@ -22,7 +23,7 @@ cuda-device = { git = "https://github.com/NVIDIA/cuda-rust", rev = "a73ec6ef7fe2
 train = []
 predict = []
 
-# Keep this crate out of hessboost's build: it needs cuda-oxide's nightly.
+# Keep this crate out of hessboost's build: it needs cuda-oxide's toolchain.
 [workspace]
 members = ["."]
 

@@ -9,7 +9,7 @@ license = "Apache-2.0"
 publish = false
 readme = "README.md"
 repository = "https://github.com/brndnmtthws/hessboost"
-rust-version = "1.93"
+rust-version = "1.95"
 # What `maturin sdist` packages from this directory (build outputs such as
 # `dist/`, `target/` and a `maturin develop` extension module stay out).
 include = [
@@ -38,22 +38,22 @@ doctest = false
 # loads its Vulkan, Metal, and DirectX 12 drivers at run time, so a machine
 # without them still imports the package and reports no adapter.
 hessboost = { path = "..", features = ["wgpu"] }
-numpy = "0.30"
+numpy = "0.30.0"
 # One stable-ABI extension per interpreter family: a GIL-enabled CPython 3.12
 # to 3.14 builds `abi3` (GIL-enabled 3.12 and newer), any CPython 3.15 or
 # newer builds `abi3t` (both builds of 3.15 and newer), and free-threaded 3.14,
 # which has no stable ABI, a version-specific `cp314t` extension.
-pyo3 = { version = "0.30", features = ["abi3-py312", "abi3t-py315"] }
+pyo3 = { version = "0.30.1", features = ["abi3-py312", "abi3t-py315"] }
 # The extension's own pool, which a forked child rebuilds (`src/pool.rs`).
-rayon = "1.12"
+rayon = "1.12.0"
 # Method configurations cross the boundary as their serde JSON.
-serde = "1.0"
+serde = "1.0.230"
 # Parameter mappings deserialize into `TrainingParams` through serde;
 # `float_roundtrip` as in the root crate.
-serde_json = { version = "1.0", features = ["float_roundtrip"] }
+serde_json = { version = "1.0.158", features = ["float_roundtrip"] }
 # Conformal calibrators borrow their model; `self_cell` keeps the model and
 # the calibrator in one object without `unsafe` here.
-self_cell = "1.2"
+self_cell = "1.3.0"
 
 # `device="metal"` in the macOS wheels.
 [target.'cfg(target_os = "macos")'.dependencies]

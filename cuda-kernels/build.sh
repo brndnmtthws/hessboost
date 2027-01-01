@@ -6,7 +6,7 @@
 # host architecture).
 #
 # Usage (from cuda-kernels/, where rust-toolchain.toml selects cuda-oxide's
-# nightly; mise.toml provides it and cargo-oxide for mise users):
+# toolchain; mise.toml provides it and cargo-oxide for mise users):
 #   ./build.sh
 set -euo pipefail
 

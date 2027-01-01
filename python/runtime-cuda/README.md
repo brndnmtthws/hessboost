@@ -20,7 +20,7 @@ Running it needs no CUDA toolkit, only an NVIDIA GPU of compute capability
 cover x86_64 and aarch64 glibc Linux (manylinux_2_28): an `abi3` wheel for
 CPython 3.12 and newer, an `abi3t` wheel for both builds of CPython 3.15 and
 newer, and one for free-threaded CPython 3.14t. Building
-from the source distribution needs Rust 1.93 or newer, a C compiler,
+from the source distribution needs Rust 1.95 or newer, a C compiler,
 CUDA 13's `cuda.h` and `curand.h` (`CUDA_HOME` or `CUDA_TOOLKIT_PATH`), and
 libclang.
 

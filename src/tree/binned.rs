@@ -120,6 +120,10 @@ impl<'a> BinnedTree<'a> {
     /// row count), in order, with the id of the leaf the row's bins reach.
     pub(crate) fn for_each_leaf(&self, rows: Range<usize>, visit: impl FnMut(usize, usize)) {
         match self.index.columns() {
+            #[cfg(target_arch = "aarch64")]
+            Some(Columns::U8(set)) if self.can_route_bytes(&rows) => {
+                self.route_bytes(set, rows, visit);
+            }
             Some(Columns::U8(set)) => self.walk_columns(set, rows, visit),
             Some(Columns::U16(set)) => self.walk_columns(set, rows, visit),
             Some(Columns::U32(set)) => self.walk_columns(set, rows, visit),
@@ -128,6 +132,55 @@ impl<'a> BinnedTree<'a> {
                 Bins::U16(bins) => self.walk_rows(bins, rows, visit),
                 Bins::U32(bins) => self.walk_rows(bins, rows, visit),
             },
+        }
+    }
+
+    /// Visiting every split in tree order pays for small trees with many
+    /// rows. Each child must follow its parent, so after the final split
+    /// each lane contains its original leaf id.
+    #[cfg(target_arch = "aarch64")]
+    fn can_route_bytes(&self, rows: &Range<usize>) -> bool {
+        rows.len() >= 256
+            && rows.start.is_multiple_of(64)
+            && (3..=31).contains(&self.nodes.len())
+            && crate::simd::neon_available()
+            && self.nodes.iter().enumerate().all(|(i, n)| {
+                n.leaf || (!n.categorical && n.left as usize > i && n.right as usize > i)
+            })
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn route_bytes(
+        &self,
+        set: ColumnSet<'a, u8>,
+        rows: Range<usize>,
+        mut visit: impl FnMut(usize, usize),
+    ) {
+        let end = rows.end / 64 * 64;
+        let mut ids = [0u8; 512];
+        for first in (rows.start..end).step_by(ids.len()) {
+            let count = (end - first).min(ids.len());
+            let ids = &mut ids[..count];
+            ids.fill(0);
+            for (i, node) in self.nodes.iter().enumerate() {
+                if node.leaf {
+                    continue;
+                }
+                let split = crate::simd::ByteSplit {
+                    id: i as u8,
+                    left: node.left as u8,
+                    right: node.right as u8,
+                    limit: node.test,
+                    default_left: node.default_left,
+                };
+                crate::simd::route_bytes(split, set.column(node.feature as usize), first, ids);
+            }
+            for (r, &id) in ids.iter().enumerate() {
+                visit(first + r, usize::from(id));
+            }
+        }
+        if end != rows.end {
+            self.walk_columns(set, end..rows.end, visit);
         }
     }
 
@@ -282,6 +335,55 @@ mod tests {
                 });
             }
             assert!(categorical_splits > 0, "{layout}: no categorical split");
+        }
+    }
+
+    /// Check an entire depth-four tree, including aligned subranges,
+    /// short tails and the two extreme split limits (0 and 256).
+    #[test]
+    fn byte_walk_preserves_row_and_leaf_order() {
+        use crate::tree::{ChildLeaf, SplitRule};
+
+        let n = 1_173;
+        for missing in [false, true] {
+            let values = (0..n * 4)
+                .map(|i| {
+                    if missing && (i * 13 + i / 4) % 7 < 2 {
+                        f32::NAN
+                    } else {
+                        ((i / 4 * 73 + i % 4 * 29) % 256) as f32
+                    }
+                })
+                .collect();
+            let data = DMatrix::from_dense_vec(values, n, 4).unwrap();
+            let index = data.hist_index(256);
+            assert_eq!(index.cuts().num_bins(0), 256);
+            let mut tree = RegTree::with_root(1.0);
+            for id in 0..15 {
+                let feature = id % 4;
+                let (start, end) = index.cuts().feature_bins(feature);
+                let threshold = match id {
+                    4 => f32::MIN,
+                    5 => index.cuts().cut_value(end - 1),
+                    _ => index.cuts().cut_value(start + (id * 23 + 127) % 255),
+                };
+                tree.expand(
+                    id,
+                    SplitRule::numeric(feature as u32, threshold, id % 3 == 0),
+                    ChildLeaf::new(0.0, 1.0),
+                    ChildLeaf::new(0.0, 1.0),
+                );
+            }
+            let binned = BinnedTree::new(&tree, &index).unwrap();
+            for rows in [0..n, 64..n, 128..640, 0..256, 0..255, 1..n] {
+                let mut next = rows.start;
+                binned.for_each_leaf(rows.clone(), |r, id| {
+                    assert_eq!(next, r);
+                    assert_eq!(id, tree.leaf_id_with(|f| data.get(r, f as usize)));
+                    next += 1;
+                });
+                assert_eq!(next, rows.end);
+            }
         }
     }
 

@@ -1,5 +1,51 @@
 use super::super::neon_available;
 use super::*;
+
+#[test]
+fn byte_routing_matches_scalar_for_every_bin_and_missing_direction() {
+    use crate::data::ghist::Column;
+    use crate::simd::{ByteSplit, route_bytes};
+
+    if !neon_available() {
+        return;
+    }
+    let bins: Vec<_> = (0..=255u8).cycle().take(576).collect();
+    let bits = std::array::from_fn::<_, 9, _>(|i| 0x8312_4080_77ab_9901u64.rotate_left(i as u32));
+    for missing in [None, Some(bits.as_slice())] {
+        let column = Column {
+            bins: &bins,
+            missing,
+        };
+        for limit in [0, 1, 127, 255, 256] {
+            for default_left in [false, true] {
+                let split = ByteSplit {
+                    id: 3,
+                    left: 7,
+                    right: 8,
+                    limit,
+                    default_left,
+                };
+                let mut ids = [3u8; 512];
+                ids[256..].fill(2);
+                route_bytes(split, column, 64, &mut ids);
+                for (r, &id) in ids.iter().enumerate() {
+                    let left = column.get(r + 64).map_or(default_left, |b| b < limit);
+                    assert_eq!(
+                        id,
+                        if r >= 256 {
+                            2
+                        } else if left {
+                            7
+                        } else {
+                            8
+                        }
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn vector_log_is_accurate_across_metric_range() {
     if !neon_available() {

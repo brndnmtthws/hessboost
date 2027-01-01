@@ -471,6 +471,27 @@ impl FeatureBins<'_> {
         self.bin_of(value) - self.first_bin()
     }
 
+    /// Overlap independent NEON counts for four rows. Up to 256 numeric
+    /// bins need just one first-level block. A count past the last block
+    /// selects that block and clamps its result to the last real bin.
+    #[cfg(target_arch = "aarch64")]
+    #[inline(always)]
+    pub(crate) fn four_bins(&self) -> Option<impl Fn([f32; 4]) -> [u32; 4]> {
+        if self.level1.len() != SEARCH_BLOCK {
+            return None;
+        }
+        let blocks = self.padded.as_chunks::<SEARCH_BLOCK>().0;
+        Some(move |values: [f32; 4]| {
+            let indices =
+                values.map(|v| crate::simd::count_le(self.level1, v).min(blocks.len() - 1));
+            [0, 1, 2, 3].map(|i| {
+                let b = indices[i];
+                let local = b * SEARCH_BLOCK + crate::simd::count_le(&blocks[b], values[i]);
+                local.min(self.n_cuts - 1) as u32
+            })
+        })
+    }
+
     /// The feature's first global bin.
     #[inline(always)]
     pub(crate) fn first_bin(&self) -> u32 {
@@ -892,7 +913,7 @@ mod tests {
 
     #[test]
     fn two_level_search_matches_bin_of() {
-        // Features with 257 cuts (full), 3 cuts (short), and a constant column.
+        // Features with a full table, a short table, and a constant column.
         let n = 5000;
         let mut x = vec![0f32; n * 3];
         for r in 0..n {
@@ -912,6 +933,14 @@ mod tests {
                     .map(|w| f32::midpoint(w[0], w[1])),
             );
             probes.extend([-1e9, 1e9, -0.0, 0.0, 0.5, 2.5, 3.0]);
+            #[cfg(target_arch = "aarch64")]
+            {
+                let bins = search.feature(f);
+                let four = bins.four_bins().unwrap();
+                for window in probes.array_windows::<4>() {
+                    assert_eq!(four(*window), window.map(|v| bins.local_bin_of(v)));
+                }
+            }
             for value in probes {
                 assert_eq!(
                     search.feature(f).bin_of(value),

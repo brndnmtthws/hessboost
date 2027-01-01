@@ -956,6 +956,8 @@ fn bin_block<R: BinIndex, C: BinIndex>(
             None => rows.clone().map(|r| dense_rows.row(r)).collect(),
         };
         let mut cursor: Vec<usize> = row_ptr[rows.clone()].iter().map(|&p| p - base).collect();
+        #[cfg(target_arch = "aarch64")]
+        let has_columns = columns.is_some();
         for f in 0..n_cols {
             let feature = search.feature(f);
             let first = feature.first_bin();
@@ -963,7 +965,7 @@ fn bin_block<R: BinIndex, C: BinIndex>(
                 let bits = c.missing.as_mut().map(|m| &mut *m[f]);
                 (&mut *c.bins[f], bits)
             });
-            let mut bin = |i: usize, v: f32| {
+            let mut bin = |i: usize, v: f32, known: Option<u32>| {
                 if is_missing(v, missing) {
                     dense = false;
                     if let Some((_, Some(bits))) = column.as_mut() {
@@ -971,22 +973,45 @@ fn bin_block<R: BinIndex, C: BinIndex>(
                     }
                     return;
                 }
-                let local = feature.local_bin_of(v);
+                let local = known.unwrap_or_else(|| feature.local_bin_of(v));
                 if let Some((bins, _)) = column.as_mut() {
                     bins[i] = C::from_bin(local);
                 }
                 row_bins[cursor[i]] = R::from_bin(first + local);
                 cursor[i] += 1;
             };
+            // With columns (at least half the entries present), overlap
+            // four independent searches. Missing values still go through
+            // `bin`, which only marks their bit and discards the result.
+            #[cfg(target_arch = "aarch64")]
+            if has_columns && let Some(four) = feature.four_bins() {
+                let value = |i: usize| match contiguous {
+                    Some(block) => block[i * n_cols + f],
+                    None => block_rows[i][f],
+                };
+                let mut r = 0;
+                while r + 4 <= rows.len() {
+                    let values = [0, 1, 2, 3].map(|j| value(r + j));
+                    let bins = four(values);
+                    for j in 0..4 {
+                        bin(r + j, values[j], Some(bins[j]));
+                    }
+                    r += 4;
+                }
+                for i in r..rows.len() {
+                    bin(i, value(i), None);
+                }
+                continue;
+            }
             match contiguous {
                 Some(block) => {
                     for (i, &v) in block[f..].iter().step_by(n_cols).enumerate() {
-                        bin(i, v);
+                        bin(i, v, None);
                     }
                 }
                 None => {
                     for (i, row) in block_rows.iter().enumerate() {
-                        bin(i, row[f]);
+                        bin(i, row[f], None);
                     }
                 }
             }
@@ -1126,6 +1151,13 @@ mod tests {
         vec![
             ("dense", dense(2500, 6, 0, false), 256),
             ("missing", dense(2500, 6, 30, false), 256),
+            (
+                "mapped dense rows",
+                dense(1500, 5, 30, true)
+                    .select_rows(&(0..2051).map(|r| r * 37 % 1500).collect::<Vec<_>>())
+                    .unwrap(),
+                255,
+            ),
             ("missing, ragged rows", dense(2049 + 37, 5, 30, false), 256),
             ("mostly missing", dense(2500, 6, 80, false), 256),
             ("categorical", dense(2500, 6, 30, true), 256),

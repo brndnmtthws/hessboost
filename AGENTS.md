@@ -428,21 +428,26 @@ request, not the docs.
   (the one block of the extension: a read-only numpy buffer read in place
   behind `DMatrix(copy=False)`). Each block needs `// SAFETY:`.
 - **SIMD:** covers objective gradients (with their exponentials, sigmoids,
-  and softmax), metric sums, cut search (`count_le`), and SHAP's per-lane
+  and softmax), metric sums, cut search (`count_le`; four searches at once
+  for up to 256 numeric bins on AArch64), and SHAP's per-lane
   kernels (return-edge terms `shap_edge_terms`, child basis
   `shap_scaled_basis`/`shap_divided_basis`), with runtime dispatch falling
   back to `simd/scalar.rs` (also below minimum lengths and outside
   approximation ranges). Cut search and the SHAP kernels match scalar
-  exactly; transcendentals stay within `simd/tests.rs` tolerances.
+  exactly; transcendentals stay within `simd/tests.rs` tolerances. NEON
+  also transposes dense rows into prediction keys and routes training rows
+  by byte bins for small numeric trees (16 node ids per vector, preserving
+  the order of row visits).
   Prediction transforms (`model/transform.rs`) are never vectorized: every
   value (every row for softmax and the alpha-list transforms) goes through
   XGBoost's scalar `expf`, `common::Sigmoid` and `common::Softmax`, so a
   prediction never depends on its batch, and `predict` is bit for bit the
-  transform of `predict_margin`. Split search, histograms, and prediction
-  are scalar, follow XGBoost's `f32` operation order, and their optimized
+  transform of `predict_margin`. Split search, histogram accumulation, and
+  prediction preserve XGBoost's scalar `f32` operation order, and their optimized
   paths must stay bit-identical to the plain ones. Data-dependent tree-walk
-  steps go through `step_if_greater` (AArch64 `cmp` + `cinc`): LLVM lowers
-  the plain select to a branch that random rows mispredict.
+  steps go through `step_if_greater` (AArch64 `cmp` + `cinc`) or the
+  packed row walk's `child` (`cmp` + `adc`): LLVM lowers the plain select
+  to a branch that random rows mispredict.
 - **Parity (XGBoost 3.4.2):** fixture tiers `exact` (pointwise
   train/import/export, incl. `rank:*`), `quality` (RNG-driven: subsampling,
   colsample, forests, DART; training within a quality band, import/export
@@ -581,7 +586,13 @@ request, not the docs.
   and `Transform` exist. The variant methods (`predict_variants_into`, its
   margin form) give each variant's row methods' bits, and they and
   `margin_bounds_into` walk the `RegTree`s directly and allocate nothing
-  once the `Transform` exists. The row and variant methods, the bounds (and
+  once the `Transform` exists. On AArch64, single-output unshrunk models
+  can use `tree/compact/row/packed.rs` instead of `RowForest`: at least
+  eight numeric trees up to depth four with constant leaves, bounded
+  padding and stack keys. `TreeLayouts::packed` caches the eligibility
+  decision and the layout, which stores `weight * leaf` and must be reset
+  when weights change as well as when trees change. Never use it for
+  dropout weights. The row and variant methods, the bounds (and
   `transform_margin`) also never enter rayon, which the Python bindings'
   plain `detach` relies on in a forked child (`tests/row_prediction_pool.rs`;
   allocations: `tests/row_prediction_alloc.rs`).

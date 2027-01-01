@@ -3,7 +3,7 @@
 //! contiguous keys and are independent, so they vectorize. The extra reads
 //! outweigh this advantage as depth increases.
 
-use super::{CNode, CompactForest, LANES, TreeMeta};
+use super::{CNode, CompactForest, FEATURE_LANES, LANES, TreeMeta};
 
 /// The larger the tree, the more groups it takes to amortize loading
 /// every split and leaf into a complete tree for this block.
@@ -59,7 +59,11 @@ impl<T: Subtree> Subtree for Split<T> {
     fn values(&self, group: &[[u32; LANES]]) -> [f32; LANES] {
         let mut a = self.first.values(group);
         let b = self.second.values(group);
-        let keys = &group[self.slot as usize / LANES];
+        // SAFETY: `accumulate` checks the tree's maximum
+        // feature against the group width before loading the tree. Each
+        // numeric slot addresses one full run of LANES keys of that
+        // feature; a repeated leaf reads slot zero.
+        let keys = unsafe { group.get_unchecked(self.slot as usize / LANES) };
         for j in 0..LANES {
             a[j] = if keys[j] > self.key { b[j] } else { a[j] };
         }
@@ -91,6 +95,7 @@ pub(super) fn accumulate(
     type Two = Split<One>;
     type Three = Split<Two>;
     type Four = Split<Three>;
+    meta.check_width(group_len / FEATURE_LANES);
     let root = meta.root;
     match meta.depth {
         1 => add(&One::load(nodes, root), lanes, group_len, weight, out),

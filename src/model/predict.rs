@@ -356,6 +356,10 @@ impl BoostedModel {
     /// trees for rows, without allocating. The intercepts are the model's: a
     /// row has no `base_margin`.
     ///
+    /// On AArch64, shallow single-output numeric models can use a packed
+    /// layout with preweighted leaves. For latency-sensitive use, make one
+    /// call when loading the model to build the row layout ahead of time.
+    ///
     /// # Errors
     ///
     /// [`HessboostError::DimensionMismatch`] when `row` does not hold one
@@ -539,9 +543,19 @@ impl BoostedModel {
             }
             return;
         }
+        let trees = self.iteration_trees(iterations);
+        #[cfg(target_arch = "aarch64")]
+        if k == 1
+            && let Some(packed) = self.layouts.packed.get_or_init(|| {
+                crate::tree::compact::PackedForest::new(&self.trees, |i| self.tree_weight(i))
+                    .map(Box::new)
+            })
+        {
+            out[0] = packed.margin(row, trees, self.base_score[0]);
+            return;
+        }
         out.copy_from_slice(&self.base_score[outputs.clone()]);
         let weight = |t| self.tree_weight(t);
-        let trees = self.iteration_trees(iterations);
         if outputs.len() == k {
             self.add_row_trees(row, trees, &outputs, weight, |_, _| {}, out);
         } else {
@@ -1151,8 +1165,8 @@ impl<'a> RowBlock<'a> {
                 *s = start;
                 let n_cols = *n_cols;
                 if let Some(slots) = slots {
-                    fill_selected_lanes(lanes, n_cols, rows, slots, |r, f| {
-                        data[(start + r) * n_cols + f]
+                    fill_selected_lanes(lanes, n_cols, rows, slots, f32::NAN, |r| {
+                        &data[(start + r) * n_cols..]
                     });
                 } else {
                     fill_lanes(
@@ -1174,16 +1188,32 @@ impl<'a> RowBlock<'a> {
                 let groups = rows / LANES;
                 *tail_start = groups * LANES;
                 if let (Some(slots), Some(dense)) = (slots, source.dense_rows()) {
-                    let value = |r, f| {
-                        let v = dense.row(start + r)[f];
-                        if v == missing { f32::NAN } else { v }
-                    };
-                    fill_selected_lanes(lanes, n_cols, rows, slots, value);
+                    fill_selected_lanes(lanes, n_cols, rows, slots, missing, |r| {
+                        dense.row(start + r)
+                    });
                     scratch.clear();
                     for r in groups * LANES..rows {
-                        scratch.extend((0..n_cols).map(|f| value(r, f)));
+                        scratch.extend(
+                            dense
+                                .row(start + r)
+                                .iter()
+                                .map(|&v| if v == missing { f32::NAN } else { v }),
+                        );
                     }
                     return;
+                }
+                #[cfg(target_arch = "aarch64")]
+                if missing.is_nan()
+                    && let Some(dense) = source.dense_rows()
+                {
+                    lanes.resize(groups * FEATURE_LANES * n_cols, 0);
+                    if crate::simd::stage_lanes(|r| dense.row(start + r), n_cols, lanes) {
+                        scratch.clear();
+                        for r in groups * LANES..rows {
+                            scratch.extend_from_slice(dense.row(start + r));
+                        }
+                        return;
+                    }
                 }
                 lanes.clear();
                 lanes.resize(groups * FEATURE_LANES * n_cols, key(f32::NAN));
@@ -1502,6 +1532,36 @@ mod tests {
         )
     }
 
+    #[test]
+    fn row_margins_follow_weight_and_tree_changes() {
+        let mut model = sparse_model(false);
+        for i in 0..19 {
+            model.push_tree_weighted(sparse_tree(i, false, false), 0.73);
+        }
+        // The initial model has a categorical split. Replace it with a
+        // numeric one so the AArch64 preweighted layout applies.
+        model.trees_mut()[1] = sparse_tree(251, false, false);
+        model.set_best_iteration(Some(16));
+        let row = [0.5; COLS];
+        let check = |m: &BoostedModel| {
+            let got = m.predict_margin_row(&row, Iterations::Best).unwrap();
+            let mut expected = m.base_scores()[0];
+            for (tree, weight) in m.trees().iter().zip(m.tree_weights()).take(17) {
+                expected += weight * tree.predict_dense(&row);
+            }
+            assert_eq!(got.to_bits(), expected.to_bits());
+            #[cfg(target_arch = "aarch64")]
+            assert!(m.layouts.packed.get().unwrap().is_some());
+            got
+        };
+        let first = check(&model);
+        model.scale_tree_weight(5, 0.2);
+        let scaled = check(&model);
+        assert_ne!(first, scaled);
+        model.trees_mut()[0] = RegTree::with_root(1.0);
+        assert_ne!(scaled, check(&model));
+    }
+
     fn assert_scalar_oracle(model: &BoostedModel, data: &DMatrix) {
         assert!(model.compact_forest().selected_lane_slots(COLS).is_some());
         let count = model.num_trees();
@@ -1599,6 +1659,38 @@ mod tests {
             }
             let borrowed = model.predict_margin_rows(&values, ..).unwrap();
             assert_eq!(borrowed, model.predict_margin(&dense, ..).unwrap());
+        }
+    }
+
+    #[test]
+    fn mapped_dense_keys_and_tail_match_a_packed_copy() {
+        let n = 320;
+        for width in [3, 4, 5, 17, 173] {
+            let values: Vec<_> = (0..n * width)
+                .map(|i| f32::from_bits((i as u32).wrapping_mul(2_654_435_761)))
+                .map(|v| if v.is_finite() { v } else { f32::NAN })
+                .collect();
+            let matrix = DMatrix::from_dense(&values, n, width).unwrap();
+            let map: Vec<_> = (0..n).map(|i| (i * 42) % n).collect();
+            let view = matrix.select_rows(&map).unwrap();
+            let packed: Vec<_> = map
+                .iter()
+                .flat_map(|&r| values[r * width..][..width].iter().copied())
+                .collect();
+            let mut block = RowBlock::new((&view).into());
+            for len in [256, 17, 15, 16, 31, 255, 1] {
+                block.load(7, len);
+                let got = block.lane_block(len).unwrap();
+                let (keys, tail) =
+                    crate::tree::compact::split_lanes(&packed[7 * width..][..len * width], width);
+                assert_eq!(got.lanes, keys);
+                assert!(
+                    got.tail
+                        .iter()
+                        .map(|v| v.to_bits())
+                        .eq(tail.iter().map(|v| v.to_bits()))
+                );
+            }
         }
     }
 

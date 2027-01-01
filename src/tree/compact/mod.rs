@@ -41,13 +41,14 @@
 //! For other shallow numeric trees, [`shallow`] can select between both
 //! subtrees' values across a full group in parallel.
 //!
-//! The single-row methods walk [`RowForest`] instead: shallow numeric trees
-//! as complete binary trees in heap order (see [`row`]), with this arena
-//! for the trees that layout cannot hold.
+//! The single-row methods walk shallow numeric trees as complete binary
+//! trees (see [`row`]), with this arena for the trees that layout cannot hold.
 
 mod row;
 mod shallow;
 
+#[cfg(target_arch = "aarch64")]
+pub(crate) use row::PackedForest;
 pub(crate) use row::{RowForest, RowWalk};
 
 use crate::tree::oblivious::{ArenaNode, SymmetricTables};
@@ -102,6 +103,10 @@ pub(crate) fn fill_lanes(lanes: &mut Vec<u32>, rows: &[f32], n_cols: usize) {
     // Every slot is written below, so only slots the buffer gains are zeroed.
     lanes.resize(groups * FEATURE_LANES * n_cols, 0);
     if groups == 0 {
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    if crate::simd::stage_lanes(|r| &rows[r * n_cols..], n_cols, lanes) {
         return;
     }
     // Narrow groups already fit comfortably in L1. Keep their existing
@@ -171,24 +176,33 @@ pub(crate) fn fill_lanes(lanes: &mut Vec<u32>, rows: &[f32], n_cols: usize) {
 /// lane layout. Every selected slot is overwritten; the others remain stale
 /// and must not be read by that forest. New slots are initialized, and the
 /// selection includes slot zero, which fixed-depth leaf self-loops read.
-pub(crate) fn fill_selected_lanes(
+pub(crate) fn fill_selected_lanes<'a>(
     lanes: &mut Vec<u32>,
     n_cols: usize,
     n_rows: usize,
     slots: &[u32],
-    value: impl Fn(usize, usize) -> f32,
+    missing: f32,
+    row: impl Fn(usize) -> &'a [f32],
 ) {
     let groups = n_rows / LANES;
     lanes.resize(groups * FEATURE_LANES * n_cols, 0);
     for (g, dst) in lanes.chunks_exact_mut(FEATURE_LANES * n_cols).enumerate() {
+        // Resolve a view's row map once per group. Gather the values
+        // before keying so the comparisons and stores vectorize.
+        let rows: [_; LANES] = std::array::from_fn(|i| &row(g * LANES + i)[..n_cols]);
         for &slot in slots {
             let slot = slot as usize;
             let feature = slot / FEATURE_LANES;
             let mask = if slot & LANES == 0 { 0 } else { SIGN };
-            for (lane, out) in dst[slot..slot + LANES].iter_mut().enumerate() {
-                let v = value(g * LANES + lane, feature);
-                *out = key(f32::from_bits(v.to_bits() ^ mask));
-            }
+            let values = rows.map(|r| r[feature]);
+            let keys = values.map(|v| {
+                if v == missing {
+                    0
+                } else {
+                    key(f32::from_bits(v.to_bits() ^ mask))
+                }
+            });
+            dst[slot..slot + LANES].copy_from_slice(&keys);
         }
     }
 }
@@ -444,8 +458,13 @@ impl<'r, const N: usize> RowKeys<'r, N> {
     fn make(&mut self, len: usize) {
         let (pairs, _) = self.keys[..len].as_chunks_mut::<2>();
         for (pair, &v) in pairs.iter_mut().zip(self.row) {
-            pair[0].write(key(v));
-            pair[1].write(key(-v));
+            // Form both keys from one magnitude. Complement the negative
+            // key only, so both signs of zero get the positive key. The
+            // two masks vectorize with an interleaved store.
+            let positive = v.to_bits() | SIGN;
+            let valid = u32::from(!v.is_nan()).wrapping_neg();
+            pair[0].write((positive ^ u32::from(v < 0.0).wrapping_neg()) & valid);
+            pair[1].write((positive ^ u32::from(v > 0.0).wrapping_neg()) & valid);
         }
         self.made = true;
     }
@@ -1076,8 +1095,8 @@ impl CompactForest {
                     && tail.len() >= (rows - groups * LANES) * n_cols,
                 "row block holds fewer rows than requested"
             );
-            meta.check_width(n_cols);
             if let Some(symmetric) = symmetric {
+                meta.check_width(n_cols);
                 symmetric.accumulate(lanes, groups, FEATURE_LANES * n_cols, weight, out, stride);
             } else {
                 shallow::accumulate(
@@ -1330,6 +1349,28 @@ mod tests {
     }
 
     #[test]
+    fn row_keys_match_both_scalar_signs() {
+        let mut row = [0.0; 173];
+        for (i, v) in row.iter_mut().enumerate() {
+            *v = f32::from_bits((i as u32).wrapping_mul(2_654_435_761));
+        }
+        row[..8].copy_from_slice(&[
+            -0.0,
+            0.0,
+            f32::NAN,
+            f32::from_bits(0xff80_0001),
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::from_bits(1),
+            -f32::from_bits(1),
+        ]);
+        let mut keys = RowKeys::<512>::new(&row, row.len(), true);
+        for (&v, pair) in row.iter().zip(keys.get().unwrap().as_chunks::<2>().0) {
+            assert_eq!(*pair, [key(v), key(-v)]);
+        }
+    }
+
+    #[test]
     fn tiled_lanes_match_scalar_keys_across_boundaries() {
         let probes = [
             f32::NEG_INFINITY,
@@ -1475,8 +1516,8 @@ mod tests {
                 let values: Vec<f32> = (0..n_rows * n_cols)
                     .map(|i| probes[(i + i / n_cols + n_rows) % probes.len()])
                     .collect();
-                fill_selected_lanes(&mut lanes, n_cols, n_rows, slots, |r, f| {
-                    values[r * n_cols + f]
+                fill_selected_lanes(&mut lanes, n_cols, n_rows, slots, f32::NAN, |r| {
+                    &values[r * n_cols..]
                 });
                 let groups = n_rows / LANES;
                 assert_eq!(lanes.len(), groups * FEATURE_LANES * n_cols);

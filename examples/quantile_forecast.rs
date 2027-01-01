@@ -124,6 +124,11 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             }
         }
         let n = labels.len() as f64;
+        let abstain_pinball = if crossed == labels.len() {
+            None
+        } else {
+            Some(accepted / (labels.len() - crossed) as f64)
+        };
         println!(
             "{}",
             json!({
@@ -131,7 +136,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 "seconds":median(&mut timings[j]), "row_ns":median(&mut latency[j]),
                 "trees":model.trees().len(), "bytes":model.encode(ModelFormat::Binary)?.len(),
                 "pinball":sorted/n, "coverage":covered as f64/n, "crossings":crossed,
-                "clamp_pinball":clamped/n, "abstain_pinball":(crossed<labels.len()).then(|| accepted/(n-crossed as f64))
+                "clamp_pinball":clamped/n, "abstain_pinball":abstain_pinball
             })
         );
     }

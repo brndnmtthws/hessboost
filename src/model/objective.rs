@@ -245,8 +245,8 @@ impl StoredObjectiveParams {
     }
 
     /// The record an objective named `objective` has when no parameter is
-    /// stored: every default, with XGBoost's `max_delta_step = 0.7` for
-    /// `count:poisson`.
+    /// stored in an older native model. Keep the historical Poisson
+    /// bound (`0.7`) when the field is absent.
     pub(crate) fn defaults_for(objective: &str) -> Self {
         let max_delta_step = if objective == "count:poisson" {
             0.7

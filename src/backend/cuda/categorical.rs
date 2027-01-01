@@ -63,7 +63,8 @@ struct CategoryTask {
     feature: u32,
     slot: u32,
     direction: i8,
-    bins: usize,
+    /// Partition sort workspace; zero for one-hot search.
+    sort_bins: usize,
 }
 
 fn scan_config(tasks: usize) -> LaunchConfig {
@@ -132,7 +133,7 @@ impl CudaHistBackend {
         let mut numeric = Vec::new();
         let mut categorical = Vec::new();
         let mut totals = Vec::with_capacity(requests.len() * 2);
-        let mut params = Vec::with_capacity(requests.len() * 3);
+        let mut params = Vec::with_capacity(requests.len() * 4);
         let mut refs = Vec::new();
         let mut first = Vec::with_capacity(requests.len() + 1);
         let mut out_at = Vec::with_capacity(requests.len() + 1);
@@ -141,7 +142,12 @@ impl CudaHistBackend {
             first.push(u32::try_from(refs.len() / 3).ok()?);
             out_at.push(output_words as u64);
             totals.extend([request.total.grad, request.total.hess]);
-            params.extend([request.root_gain, request.lower, request.upper]);
+            params.extend([
+                request.root_gain,
+                f64::from(request.lower),
+                f64::from(request.upper),
+                f64::from(request.constrained),
+            ]);
             let mut selected_bins = 0;
             for &(feature, direction) in request.features {
                 let (start, end) = cuts.feature_bins(feature as usize);
@@ -150,6 +156,11 @@ impl CudaHistBackend {
                     if bins == 0 {
                         continue;
                     }
+                    let one_hot = bins < request.max_cat_to_onehot as usize;
+                    // Each lane strides by 32 over two candidates per bin.
+                    if one_hot && bins > (u32::MAX as usize - 32) / 2 {
+                        return None;
+                    }
                     let result = u32::try_from(categorical.len()).ok()?;
                     refs.extend([feature, 1, result]);
                     categorical.push(CategoryTask {
@@ -157,10 +168,10 @@ impl CudaHistBackend {
                         feature,
                         slot: request.slot,
                         direction,
-                        bins,
+                        sort_bins: if one_hot { 0 } else { bins },
                     });
                     selected_bins =
-                        selected_bins.max(if bins < 4 { 1 } else { SET_BINS.min(bins - 1) });
+                        selected_bins.max(if one_hot { 1 } else { SET_BINS.min(bins - 1) });
                 } else if end > start + 1 {
                     refs.extend([feature, 0, u32::try_from(numeric.len() / 4).ok()?]);
                     numeric.extend([i as u32, feature, request.slot, i32::from(direction) as u32]);
@@ -264,7 +275,7 @@ impl CudaHistBackend {
                     let mut tasks = Vec::new();
                     while next < categorical.len() {
                         let task = &categorical[next];
-                        if next > begin && workspace.saturating_add(task.bins) > capacity {
+                        if next > begin && workspace.saturating_add(task.sort_bins) > capacity {
                             break;
                         }
                         tasks.extend([
@@ -272,10 +283,14 @@ impl CudaHistBackend {
                             u64::from(task.slot)
                                 | (u64::from(i32::from(task.direction) as u32) << 32),
                             next as u64,
-                            workspace as u64,
+                            if task.sort_bins == 0 {
+                                u64::MAX
+                            } else {
+                                workspace as u64
+                            },
                         ]);
-                        workspace += task.bins;
-                        max_bins = max_bins.max(task.bins);
+                        workspace += task.sort_bins;
+                        max_bins = max_bins.max(task.sort_bins);
                         next += 1;
                     }
                     staging.upload(pool, stream, &mut scan.categorical_tasks, &tasks)?;
@@ -297,17 +312,18 @@ impl CudaHistBackend {
                         keys: abi::ptr_mut(&mut scan.keys),
                         order: abi::ptr_mut(&mut scan.order[0]),
                     };
-                    let mut keys = stream.launch_builder(&device.kernels.category_keys);
-                    keys.arg(hists)
-                        .arg(&state.feature_first)
-                        .arg(&total_bins)
-                        .arg(&wave)
-                        .arg(&regularization)
-                        .arg(&sort)
-                        .arg(&mut scan.categorical_meta);
-                    // SAFETY: each task's workspace range is disjoint and
-                    // sized to its complete feature bin range.
-                    unsafe { keys.launch(sort_config) }?;
+                    if workspace > 0 {
+                        let mut keys = stream.launch_builder(&device.kernels.category_keys);
+                        keys.arg(hists)
+                            .arg(&state.feature_first)
+                            .arg(&total_bins)
+                            .arg(&wave)
+                            .arg(&sort)
+                            .arg(&mut scan.categorical_meta);
+                        // SAFETY: each partition task's workspace range is
+                        // disjoint and sized to its complete feature bin range.
+                        unsafe { keys.launch(sort_config) }?;
+                    }
                     let mut source = 0;
                     let mut width = 1u64;
                     while width < max_bins as u64 {

@@ -368,7 +368,7 @@ impl<'a> SymmetricTreeBuilder<'a> {
     ) -> Option<Score<f32>> {
         let scorer = SplitScorer {
             reg: &self.config.reg,
-            root_gain: node.root_gain,
+            root_gain: super::split::ParentGain::Exact(node.root_gain),
             bounds: node.bounds,
             dir,
         };

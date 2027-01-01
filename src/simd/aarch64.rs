@@ -1,6 +1,6 @@
 use super::{
-    BINARY_LOG_LOSS_EPSILON, LOG_LOSS_EPSILON, MAX_FAST_EXP_INPUT, MIN_POSITIVE_PREDICTION,
-    RowWeights, scalar,
+    BINARY_LOG_LOSS_EPSILON, LOG_LOSS_EPSILON, MAX_FAST_EXP_INPUT, RowWeights, prediction_floor,
+    scalar,
 };
 use crate::objective::GradPair;
 #[allow(
@@ -456,49 +456,36 @@ pub(super) unsafe fn poisson_gradient(
     preds: &[f32],
     labels: &[f32],
     weights: Option<&[f32]>,
-    max_delta_step: f32,
     out: &mut [GradPair],
 ) {
     // SAFETY: the caller guarantees NEON support. Pointer bounds are
     // documented at each memory access below.
     unsafe {
-        let delta = vdupq_n_f32(max_delta_step);
         let mut index = 0;
         while index + VECTOR_WIDTH <= preds.len() {
             // SAFETY: the common-length contract leaves four readable inputs.
             let pred = vld1q_f32(preds.as_ptr().add(index));
-            let shifted = vaddq_f32(pred, delta);
             gradient_guard!(
-                !regular_input(pred) || !regular_input(shifted),
+                !regular_input(pred),
                 index,
-                scalar::poisson_gradient(
-                    preds,
-                    labels,
-                    weights,
-                    max_delta_step,
-                    out,
-                    index..index + VECTOR_WIDTH,
-                )
+                scalar::poisson_gradient(preds, labels, weights, out, index..index + VECTOR_WIDTH)
             );
             let label = vld1q_f32(labels.as_ptr().add(index));
             let weight = match weights {
                 Some(values) => vld1q_f32(values.as_ptr().add(index)),
                 None => vdupq_n_f32(1.0),
             };
-            let grad = vmulq_f32(vsubq_f32(expq_f32(pred), label), weight);
-            let hess = vmulq_f32(expq_f32(shifted), weight);
+            let mu = expq_f32(pred);
+            let grad = vmulq_f32(vsubq_f32(mu, label), weight);
+            let hess = vdivq_f32(
+                vmulq_f32(vaddq_f32(vaddq_f32(mu, mu), label), weight),
+                vdupq_n_f32(3.0),
+            );
             // SAFETY: the loop condition leaves room for four pairs; see `store_grad_pairs`.
             store_grad_pairs(out.as_mut_ptr(), index, grad, hess);
             index += VECTOR_WIDTH;
         }
-        scalar::poisson_gradient(
-            preds,
-            labels,
-            weights,
-            max_delta_step,
-            out,
-            index..preds.len(),
-        );
+        scalar::poisson_gradient(preds, labels, weights, out, index..preds.len());
     }
 }
 
@@ -522,9 +509,8 @@ pub(super) unsafe fn gamma_gradient(
         while index + VECTOR_WIDTH <= preds.len() {
             // SAFETY: the common-length contract leaves four readable inputs.
             let pred = vld1q_f32(preds.as_ptr().add(index));
-            let negative = vnegq_f32(pred);
             gradient_guard!(
-                !regular_input(negative),
+                !regular_input(pred),
                 index,
                 scalar_range(out, index..index + VECTOR_WIDTH)
             );
@@ -534,9 +520,10 @@ pub(super) unsafe fn gamma_gradient(
                 None => one,
             };
             weight = vmulq_f32(weight, vbslq_f32(vceqq_f32(label, one), scale, one));
-            let scaled = vmulq_f32(label, expq_f32(negative));
+            let scaled = vdivq_f32(label, expq_f32(pred));
             let grad = vmulq_f32(vsubq_f32(one, scaled), weight);
-            let hess = vmulq_f32(scaled, weight);
+            let curvature = vdivq_f32(vaddq_f32(vaddq_f32(scaled, scaled), one), vdupq_n_f32(3.0));
+            let hess = vmulq_f32(curvature, weight);
             // SAFETY: the loop condition leaves room for four pairs; see `store_grad_pairs`.
             store_grad_pairs(out.as_mut_ptr(), index, grad, hess);
             index += VECTOR_WIDTH;
@@ -585,13 +572,8 @@ pub(super) unsafe fn tweedie_gradient(
             let exp_2 = expq_f32(input_2);
             let label_exp_1 = vmulq_f32(label, exp_1);
             let grad = vmulq_f32(vsubq_f32(exp_2, label_exp_1), weight);
-            let hess = vmulq_f32(
-                vsubq_f32(
-                    vmulq_f32(two_minus_rho, exp_2),
-                    vmulq_f32(one_minus_rho, label_exp_1),
-                ),
-                weight,
-            );
+            let curvature = vaddq_f32(vmulq_n_f32(label_exp_1, rho), vmulq_n_f32(exp_2, 3.0 - rho));
+            let hess = vdivq_f32(vmulq_f32(curvature, weight), vdupq_n_f32(3.0));
             // SAFETY: the loop condition leaves room for four pairs; see `store_grad_pairs`.
             store_grad_pairs(out.as_mut_ptr(), index, grad, hess);
             index += VECTOR_WIDTH;
@@ -602,9 +584,7 @@ pub(super) unsafe fn tweedie_gradient(
 
 /// Process four independent rows in the lanes, so short rows need neither a
 /// horizontal reduction nor a scratch pass through the output matrix: the
-/// probabilities of `SoftmaxMultiClassObj::GetGradient`, which shifts by
-/// `max(f32::MIN_POSITIVE, row...)` (rows whose maximum is at least
-/// `MIN_POSITIVE` are shifted by it alone).
+/// probabilities of `MulticlassGradientCpu`, shifted by each row's maximum.
 #[inline]
 #[target_feature(enable = "neon")]
 unsafe fn short_softmax_batch<const K: usize>(preds: &[f32]) -> Option<[float32x4_t; K]> {
@@ -639,9 +619,6 @@ unsafe fn short_softmax_batch<const K: usize>(preds: &[f32]) -> Option<[float32x
             minimum = vminq_f32(minimum, value);
             maximum = vmaxq_f32(maximum, value);
         }
-        // `vmaxq_f32` propagates NaN, so the range guard below still rejects
-        // non-finite rows.
-        maximum = vmaxq_f32(maximum, vdupq_n_f32(f32::MIN_POSITIVE));
         // NaNs propagate through min/max; infinities produce a non-finite
         // range. Either makes this ordered comparison fail for that row.
         if vminvq_u32(vcleq_f32(
@@ -651,14 +628,22 @@ unsafe fn short_softmax_batch<const K: usize>(preds: &[f32]) -> Option<[float32x
         {
             return None;
         }
-        let mut sum = vdupq_n_f32(0.0);
+        // Accumulate each row in double, then round its denominator once.
+        // A one-ulp difference can move a child across min_child_weight.
+        let mut lo = vdupq_n_f64(0.0);
+        let mut hi = vdupq_n_f64(0.0);
         for value in &mut values {
-            *value = expq_f32(vsubq_f32(*value, maximum));
-            sum = vaddq_f32(sum, *value);
+            // Short rows often sum to almost exactly one unit of cover
+            // in a child. Use the same expf as the scalar evaluator.
+            let mut lanes = [0.0; VECTOR_WIDTH];
+            vst1q_f32(lanes.as_mut_ptr(), vsubq_f32(*value, maximum));
+            *value = vld1q_f32(lanes.map(f32::exp).as_ptr());
+            lo = vaddq_f64(lo, vcvt_f64_f32(vget_low_f32(*value)));
+            hi = vaddq_f64(hi, vcvt_high_f64_f32(*value));
         }
-        let inverse = vdivq_f32(vdupq_n_f32(1.0), sum);
+        let sum = vcombine_f32(vcvt_f32_f64(lo), vcvt_f32_f64(hi));
         for value in &mut values {
-            *value = vmulq_f32(*value, inverse);
+            *value = vdivq_f32(*value, sum);
         }
         Some(values)
     }
@@ -695,14 +680,9 @@ pub(super) unsafe fn short_softmax_gradient<const K: usize>(
                     let probability = probabilities[class];
                     let indicator =
                         vbslq_f32(vceqq_u32(target, vdupq_n_u32(class as u32)), one, zero);
-                    let gradient = vmulq_f32(vsubq_f32(probability, indicator), weight);
-                    let hessian = vmaxnmq_f32(
-                        vmulq_f32(
-                            vmulq_f32(vmulq_n_f32(probability, 2.0), vsubq_f32(one, probability)),
-                            weight,
-                        ),
-                        minimum,
-                    );
+                    let residual = vsubq_f32(probability, indicator);
+                    let gradient = vmulq_f32(residual, weight);
+                    let hessian = vmaxnmq_f32(vmulq_f32(vabsq_f32(residual), weight), minimum);
                     low[class] = vreinterpretq_u64_f32(vzip1q_f32(gradient, hessian));
                     high[class] = vreinterpretq_u64_f32(vzip2q_f32(gradient, hessian));
                 }
@@ -808,11 +788,6 @@ unsafe fn softmax_gradient_row(
             super::softmax_gradient_row_scalar(preds, label, weight, min_hess, out);
             return;
         };
-        // `SoftmaxMultiClassObj::GetGradient` seeds `wmax` with
-        // `numeric_limits<float>::min()`; a row entirely below it (all large
-        // negative margins) then spans more than the fast-exp range and takes
-        // the scalar path, which underflows to `0/0` exactly as XGBoost does.
-        let max = max.max(f32::MIN_POSITIVE);
         if max - min > MAX_FAST_EXP_INPUT {
             super::softmax_gradient_row_scalar(preds, label, weight, min_hess, out);
             return;
@@ -859,14 +834,9 @@ unsafe fn softmax_gradient_row(
             let probability = vmulq_f32(scratch.0, inverse);
             let classes = vaddq_u32(vdupq_n_u32(index as u32), class_offsets);
             let target = vbslq_f32(vceqq_u32(classes, target_class), one, zero);
-            let gradient = vmulq_f32(vsubq_f32(probability, target), row_weight);
-            let hessian = vmaxq_f32(
-                vmulq_f32(
-                    vmulq_n_f32(vmulq_f32(probability, vsubq_f32(one, probability)), 2.0),
-                    row_weight,
-                ),
-                min_hessian,
-            );
+            let residual = vsubq_f32(probability, target);
+            let gradient = vmulq_f32(residual, row_weight);
+            let hessian = vmaxnmq_f32(vmulq_f32(vabsq_f32(residual), row_weight), min_hessian);
             // SAFETY: the loop bounds leave four writable output pairs.
 
             vst2q_f32(
@@ -879,10 +849,8 @@ unsafe fn softmax_gradient_row(
         for (class, output) in out.iter_mut().enumerate().skip(vector_end) {
             let probability = output.grad * inverse;
             let target = if class == label { 1.0 } else { 0.0 };
-            *output = GradPair::new(
-                (probability - target) * weight,
-                (2.0 * probability * (1.0 - probability) * weight).max(min_hess),
-            );
+            let residual = probability - target;
+            *output = GradPair::new(residual * weight, (residual.abs() * weight).max(min_hess));
         }
     }
 }
@@ -1093,7 +1061,7 @@ pub(super) unsafe fn positive_nloglik_sum<const GAMMA: bool>(
     // SAFETY: the caller guarantees NEON support. Pointer bounds are
     // documented at each memory access below.
     unsafe {
-        let minimum = vdupq_n_f64(MIN_POSITIVE_PREDICTION);
+        let minimum = vdupq_n_f64(prediction_floor::<GAMMA>());
         let mut loss_low = vdupq_n_f64(0.0);
         let mut loss_high = vdupq_n_f64(0.0);
         let mut weight_low = vdupq_n_f64(0.0);
@@ -1122,15 +1090,27 @@ pub(super) unsafe fn positive_nloglik_sum<const GAMMA: bool>(
             let label_high = vcvt_high_f64_f32(label);
             let log_low = logq_f64(prediction_low);
             let log_high = logq_f64(prediction_high);
-            let value_low = if GAMMA {
-                vaddq_f64(vdivq_f64(label_low, prediction_low), log_low)
+            let (value_low, value_high) = if GAMMA {
+                (
+                    vaddq_f64(vdivq_f64(label_low, prediction_low), log_low),
+                    vaddq_f64(vdivq_f64(label_high, prediction_high), log_high),
+                )
             } else {
-                vsubq_f64(prediction_low, vmulq_f64(label_low, log_low))
-            };
-            let value_high = if GAMMA {
-                vaddq_f64(vdivq_f64(label_high, prediction_high), log_high)
-            } else {
-                vsubq_f64(prediction_high, vmulq_f64(label_high, log_high))
+                let constants: [f64; VECTOR_WIDTH] =
+                    std::array::from_fn(|i| scalar::log_factorial(labels[index + i]));
+                // SAFETY: the two loads read lanes 0..2 and 2..4.
+                let low = vld1q_f64(constants.as_ptr());
+                let high = vld1q_f64(constants.as_ptr().add(2));
+                (
+                    vaddq_f64(
+                        low,
+                        vsubq_f64(prediction_low, vmulq_f64(label_low, log_low)),
+                    ),
+                    vaddq_f64(
+                        high,
+                        vsubq_f64(prediction_high, vmulq_f64(label_high, log_high)),
+                    ),
+                )
             };
             accumulate_metric_sum!(
                 weights,
@@ -1169,7 +1149,6 @@ pub(super) unsafe fn tweedie_nloglik_sum(
     // SAFETY: the caller guarantees NEON support. Pointer bounds are
     // documented at each memory access below.
     unsafe {
-        let minimum = vdupq_n_f64(MIN_POSITIVE_PREDICTION);
         let first_power = vdupq_n_f64(1.0 - rho);
         let second_power = vdupq_n_f64(2.0 - rho);
         let mut loss_low = vdupq_n_f64(0.0);
@@ -1182,15 +1161,23 @@ pub(super) unsafe fn tweedie_nloglik_sum(
         while index + VECTOR_WIDTH <= preds.len() {
             // SAFETY: the common-length contract leaves four readable values.
             let pred = vld1q_f32(preds.as_ptr().add(index));
-            metric_finite_guard!(
-                pred,
-                index,
-                fallback,
-                scalar::tweedie_nloglik(preds, labels, weights, rho, index..index + VECTOR_WIDTH)
-            );
+            // Unlike Gamma and Poisson, Tweedie has no prediction floor.
+            if !finite_input(pred) || vminvq_f32(pred) <= 0.0 {
+                let partial = scalar::tweedie_nloglik(
+                    preds,
+                    labels,
+                    weights,
+                    rho,
+                    index..index + VECTOR_WIDTH,
+                );
+                fallback.0 += partial.0;
+                fallback.1 += partial.1;
+                index += VECTOR_WIDTH;
+                continue;
+            }
             let label = vld1q_f32(labels.as_ptr().add(index));
-            let prediction_low = vmaxq_f64(vcvt_f64_f32(vget_low_f32(pred)), minimum);
-            let prediction_high = vmaxq_f64(vcvt_high_f64_f32(pred), minimum);
+            let prediction_low = vcvt_f64_f32(vget_low_f32(pred));
+            let prediction_high = vcvt_high_f64_f32(pred);
             let label_low = vcvt_f64_f32(vget_low_f32(label));
             let label_high = vcvt_high_f64_f32(label);
             let log_low = logq_f64(prediction_low);

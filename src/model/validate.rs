@@ -60,7 +60,6 @@ impl BoostedModel {
         }
         check_objective_width(
             &self.objective,
-            self.max_delta_step,
             self.num_class,
             self.n_targets,
             self.n_outputs,
@@ -215,7 +214,6 @@ pub(crate) fn validate_prediction_data(
 /// multiclass class count and refuses it together with several targets.
 pub(crate) fn check_objective_width(
     objective: &ModelObjective,
-    max_delta_step: f64,
     num_class: usize,
     n_targets: usize,
     n_outputs: usize,
@@ -225,7 +223,7 @@ pub(crate) fn check_objective_width(
         .built_in()
         .and_then(Objective::num_class)
         .is_some();
-    match rebuild_objective(objective, max_delta_step, n_targets) {
+    match rebuild_objective(objective, n_targets) {
         None => Ok(()),
         Some(Ok(rebuilt)) if rebuilt.n_outputs() == n_outputs => {
             if num_class >= 2 && !multiclass {

@@ -1,7 +1,6 @@
 //! Multi-target labels for elementwise objectives.
 //!
-//! XGBoost's elementwise objectives (`RegLossObj` for `reg:squarederror`,
-//! `reg:logistic` and `binary:logistic`, and `PseudoHuberRegression`) take a
+//! Elementwise objectives such as squared error and logistic loss take a
 //! label matrix `[n_rows, K]` and model one output per label column
 //! (`Targets(info) = labels.Shape(1)`). Every cell's gradient is the
 //! single-target formula on `(margin(i, j), label(i, j))`, scaled by the
@@ -158,9 +157,8 @@ mod tests {
 
     /// Output `j` of the multi-target objective is exactly the single-target
     /// objective on label column `j` with the row weights: gradients bit for
-    /// bit, and the intercept of each column (weighted mean, or the Newton
-    /// step `reg:squarederror` and `binary:logistic` take under
-    /// `scale_pos_weight`, which reweights the cells labeled 1).
+    /// bit, and the intercept of each column, including the effect of
+    /// `scale_pos_weight` on cells labeled 1.
     #[test]
     fn each_output_is_the_single_target_objective_on_its_column() {
         let (matrix, cols, weights) = columns();

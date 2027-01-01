@@ -1,4 +1,4 @@
-//! XGBoost 3.4.2 parity integration tests.
+//! XGBoost 3.5.0 parity integration tests.
 //!
 //! Fixtures come from `scripts/gen_fixtures.py` (real XGBoost, single thread) and
 //! follow the schema documented there. Two ignored tests consume them:

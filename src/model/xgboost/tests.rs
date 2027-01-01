@@ -320,6 +320,32 @@ fn import_multiclass_vector_intercept_offsets_each_class() {
 }
 
 #[test]
+fn poisson_intercept_floor_and_bound_follow_file_generation() {
+    let mut doc = hand_stump();
+    model_param(&mut doc)["base_score"] = json!("[1e-9]");
+    doc["learner"]["objective"] = json!({"name": "count:poisson"});
+    let old = import_doc(&doc).unwrap();
+    assert_eq!(old.base_score(), 1e-9f32.ln());
+    assert_eq!(old.max_delta_step(), 0.7);
+    doc["version"] = json!([3, 5, 0]);
+    let new = import_doc(&doc).unwrap();
+    assert_eq!(new.base_score(), 1e-6f32.ln());
+    assert_eq!(new.max_delta_step(), 0.0);
+    assert_eq!(
+        model_to_value(&new).unwrap()["learner"]["objective"],
+        doc["learner"]["objective"]
+    );
+}
+
+#[test]
+fn unsupported_log1p_link_is_not_imported_as_raw_margins() {
+    let mut doc = hand_stump();
+    doc["version"] = json!([3, 5, 0]);
+    doc["learner"]["objective"] = json!({"name": "reg:squaredlog1perror"});
+    assert_format_error(import_doc(&doc), "unsupported log1p link");
+}
+
+#[test]
 fn malformed_base_score_is_rejected() {
     for bad in ["0.5", "[0.1,0.2]", "[a]", "[]", "[0.1,0.2,0.3,0.4]"] {
         assert_format_error(import_doc(&three_class(bad)), bad);
@@ -634,7 +660,7 @@ fn export_refuses_num_class_beside_several_outputs() {
 fn export_writes_xgboost_3_learner_params() {
     let (model, _) = reg_model();
     let (_, json) = export_json_document(&model);
-    assert_eq!(json["version"], json!([3, 4, 2]));
+    assert_eq!(json["version"], json!([3, 5, 0]));
     let lmp = &json["learner"]["learner_model_param"];
     assert_eq!(lmp["boost_from_average"], "0");
     assert_eq!(lmp["num_target"], "1");
@@ -642,7 +668,7 @@ fn export_writes_xgboost_3_learner_params() {
     assert_eq!(lmp["base_score"], expected);
     assert_eq!(
         json["learner"]["objective"],
-        json!({"name": "reg:squarederror", "reg_loss_param": {"scale_pos_weight": "1"}})
+        json!({"name": "reg:squarederror"})
     );
     assert!(
         json["learner"]["gradient_booster"]["model"]

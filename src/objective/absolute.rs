@@ -1,14 +1,7 @@
 //! Mean absolute error regression (`reg:absoluteerror`).
 
-use super::{GradPair, Loss, fit_stump, weighted_label_mean};
+use super::{GradPair, Loss, quantile::intercepts};
 use crate::data::MetaInfo;
-
-/// Total row weight in `f64` (`n_rows` without weights), or `None` when it is
-/// within `1e-6` of zero (XGBoost `common::CloseTo`).
-fn total_weight(weights: Option<&[f32]>, n_rows: usize) -> Option<f64> {
-    let sum = weights.map_or(n_rows as f64, |w| w.iter().map(|&wi| f64::from(wi)).sum());
-    if sum.abs() < 1e-6 { None } else { Some(sum) }
-}
 
 /// Rows whose terms [`row_order_sums`] forms together, so the square roots
 /// vectorize, before adding them to the sums one row at a time.
@@ -93,9 +86,8 @@ pub(super) fn residual_scales(
 /// its majorizing curvature `1/√(1 + (r/δ)²)`, all in `f32`. Zero-weight
 /// rows get zero pairs, even where `r` overflows.
 ///
-/// The intercept of each target is one Newton step of this surrogate from
-/// the target's (weighted) label mean, added to that mean — not a median.
-/// A total weight within `1e-6` of zero gives zero intercepts. Predictions
+/// The intercept of each target is its (weighted) lower median.
+/// A total weight of zero gives zero intercepts. Predictions
 /// are margins (no link); the default metric is `mae`.
 #[derive(Debug, Clone, Copy)]
 pub struct AbsoluteError {
@@ -168,24 +160,15 @@ impl Loss for AbsoluteError {
     fn base_margins_info(&self, info: &MetaInfo) -> Vec<f32> {
         let (labels, weights) = (info.label_values(), info.weights);
         let k = self.n_targets;
-        let n = labels.len() / k;
-        if total_weight(weights, n).is_none() {
-            return vec![0.0; k];
+        if k == 1 {
+            return intercepts(labels, weights, &[0.5]);
         }
-        let mean: Vec<f32> = (0..k)
+        (0..k)
             .map(|j| {
                 let column: Vec<f32> = labels.iter().skip(j).step_by(k).copied().collect();
-                weighted_label_mean(&column, weights)
+                intercepts(&column, weights, &[0.5])[0]
             })
-            .collect();
-        let preds: Vec<f32> = (0..n).flat_map(|_| mean.iter().copied()).collect();
-        let mut gpair = vec![GradPair::default(); n * k];
-        self.gradient(&preds, labels, weights, &mut gpair);
-        let mut out = fit_stump(&gpair, k);
-        for (v, m) in out.iter_mut().zip(&mean) {
-            *v += m;
-        }
-        out
+            .collect()
     }
 
     /// The dataset must carry this objective's `n_targets` label columns.
@@ -263,24 +246,18 @@ mod tests {
         assert!(out[0].grad < 0.0 && out[1].grad > 0.0);
 
         let margins = base_margins(&two, &labels, None);
-        // Constant columns: the Newton step from the mean is zero.
         assert_eq!(margins, vec![1.0, -9.0]);
     }
 
-    /// The intercept is a Newton step from the mean, not the median: labels
-    /// {0, 0, 10} have median 0 and mean 10/3, and the step moves from the
-    /// mean towards (not onto) the median.
     #[test]
-    fn intercept_is_newton_step_from_mean() {
+    fn intercept_is_weighted_median() {
         let obj = AbsoluteError::default();
         let labels = [0.0f32, 0.0, 10.0];
-        let mean = weighted_label_mean(&labels, None);
-        let preds = [mean; 3];
-        let gpair = gradient_pairs(&obj, &preds, &labels, None);
-        let expected = fit_stump(&gpair, 1)[0] + mean;
-        let got = base_margins(&obj, &labels, None);
-        assert_eq!(got, vec![expected]);
-        assert!(got[0] > 0.0 && got[0] < mean, "{got:?}");
+        assert_eq!(base_margins(&obj, &labels, None), vec![0.0]);
+        assert_eq!(
+            base_margins(&obj, &labels, Some(&[1.0, 1.0, 3.0])),
+            vec![10.0]
+        );
         assert_eq!(
             base_margins(&obj, &labels, Some(&[0.0, 0.0, 0.0])),
             vec![0.0]

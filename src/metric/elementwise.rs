@@ -1,7 +1,7 @@
 //! Pointwise regression metrics without a vector kernel: `rmsle`, `mape`,
-//! and `mphe`. Each row's loss is computed in `f32` and multiplied by the
+//! `gamma-deviance`, and `mphe`. Each row's loss is rounded to `f32` and multiplied by the
 //! row weight in `f32` before the `f64` sums, exactly as XGBoost's
-//! `elementwise_metric.cu` reduction does.
+//! `elementwise_metric.h` reduction does.
 
 use super::{CellMetric, Metric, cells_consistent, weighted_mean};
 use crate::simd::RowWeights;
@@ -75,6 +75,28 @@ impl CellMetric for Mape {
     }
 }
 
+/// Twice the mean Gamma unit loss, with XGBoost's offset on both inputs.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct GammaDeviance;
+
+impl Metric for GammaDeviance {
+    fn name(&self) -> &'static str {
+        "gamma-deviance"
+    }
+
+    cell_metric_eval!();
+}
+
+impl CellMetric for GammaDeviance {
+    fn eval_cells(&self, preds: &[f32], labels: &[f32], weights: Option<RowWeights<'_>>) -> f64 {
+        2.0 * weighted_mean(weighted_sum(preds, labels, weights, |y, p| {
+            let y = y + crate::K_RT_EPS_F32;
+            let p = p + crate::K_RT_EPS_F32;
+            (p / y).ln() + y / p - 1.0
+        }))
+    }
+}
+
 /// Mean pseudo-Huber error (`mphe`) with slope `δ` (XGBoost `huber_slope`):
 /// `Σ w δ² (√(1 + ((y − p)/δ)²) − 1) / Σ w`. This is the plain pseudo-Huber
 /// loss, without the objective's factor conventions.
@@ -100,10 +122,15 @@ impl Metric for PseudoHuberError {
 
 impl CellMetric for PseudoHuberError {
     fn eval_cells(&self, preds: &[f32], labels: &[f32], weights: Option<RowWeights<'_>>) -> f64 {
-        let slope = self.slope;
+        let slope = f64::from(self.slope);
         weighted_mean(weighted_sum(preds, labels, weights, |y, p| {
-            let scaled = (y - p) / slope;
-            slope * slope * ((1.0 + scaled * scaled).sqrt() - 1.0)
+            let delta = f64::from(y) - f64::from(p);
+            let root = (1.0 + (delta / slope).powi(2)).sqrt();
+            if root.is_finite() && slope.is_finite() {
+                (delta * delta / (root + 1.0)) as f32
+            } else {
+                (slope * slope * (root - 1.0)) as f32
+            }
         }))
     }
 }
@@ -126,6 +153,12 @@ mod tests {
         // |(2-1)/2| = 0.5 with weight 3, |(4-5)/4| = 0.25 with weight 1.
         let v = Mape.eval(&[1.0, 5.0], &[2.0, 4.0], Some(&[3.0, 1.0]));
         assert!((v - (0.5 * 3.0 + 0.25) / 4.0).abs() < 1e-7, "{v}");
+    }
+
+    #[test]
+    fn large_pseudo_huber_slope_retains_quadratic_loss() {
+        let metric = PseudoHuberError::new(1e30);
+        assert_eq!(metric.eval(&[0.0], &[1.0], None), 0.5);
     }
 
     /// At `r = 3δ/4` the exact value is `δ²(√(1 + 9/16) − 1) = δ²/4`; a

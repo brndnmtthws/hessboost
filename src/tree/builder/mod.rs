@@ -30,7 +30,6 @@ pub(crate) use shared::{LeafRows, xgb_calc_weight};
 
 use std::num::NonZeroUsize;
 
-use crate::K_RT_EPS;
 use crate::data::quantile::HistCuts;
 use crate::tree::constraints::{Bounds, child_bounds};
 use crate::tree::gain::GradStats;
@@ -133,11 +132,6 @@ impl BestSplit {
         }
     }
 
-    #[inline]
-    pub(super) fn found(&self) -> bool {
-        self.loss_chg > K_RT_EPS
-    }
-
     /// How this split routes rows.
     fn route(&self) -> SplitRoute<'_> {
         SplitRoute {
@@ -165,7 +159,7 @@ impl BestSplit {
     /// reaches `gamma` (XGBoost rejects `loss_chg < min_split_loss`), and both
     /// children have positive cover and meet `min_child_weight`.
     pub(super) fn valid(&self, gamma: f64, min_child_weight: f64) -> bool {
-        self.found()
+        self.loss_chg > 0.0
             && self.loss_chg >= gamma
             && children_valid(self.left, self.right, min_child_weight)
     }

@@ -114,6 +114,7 @@ pub(super) fn validate_binned_request(
         tree_method,
         grow_policy: params.grow_policy,
         max_bin: params.max_bin,
+        max_cat_to_onehot: params.max_cat_to_onehot,
         monotone_constraints: params.monotone_constraints.clone(),
         interaction_constraints: params.interaction_constraints.clone(),
         num_parallel_tree: params.num_parallel_tree,

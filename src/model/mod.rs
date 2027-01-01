@@ -218,8 +218,8 @@
 //!
 //! # XGBoost interchange
 //!
-//! The XGBoost formats target the XGBoost 3.4.2 schema (identical to
-//! 3.4.1's) in both of XGBoost's encodings: JSON text
+//! The XGBoost formats target the XGBoost 3.5.0 schema in both of
+//! XGBoost's encodings: JSON text
 //! ([`ModelFormat::XgboostJson`], XGBoost's `m.json`) and Universal Binary
 //! JSON ([`ModelFormat::XgboostUbjson`], XGBoost's `m.ubj` and
 //! `save_raw("ubj")`). Both encodings carry the same
@@ -229,7 +229,7 @@
 //! XGBoost serializes a booster as a nested JSON document:
 //!
 //! ```text
-//! {"version": [3, 4, 2],
+//! {"version": [3, 5, 0],
 //!  "learner": {
 //!    "gradient_booster": {
 //!      "name": "gbtree",
@@ -243,9 +243,11 @@
 //! nested structure: `left_children`, `right_children`, `split_indices`,
 //! `split_conditions`, `default_left`, `base_weights`, `sum_hessian` and
 //! `loss_changes`. A node `i` is a **leaf** when `left_children[i] == -1`. Its
-//! weight is carried in `split_conditions[i]` (and, redundantly,
-//! `base_weights[i]`). Numeric internal nodes route `x[split_indices[i]] <
-//! split_conditions[i]`, sending missing values in the `default_left[i]`
+//! prediction weight is carried in `split_conditions[i]`. XGBoost 3.5
+//! stores pre-learning-rate weights in `base_weights`; hessboost keeps
+//! only prediction weights and repeats them there on export. Numeric internal
+//! nodes route `x[split_indices[i]] < split_conditions[i]`, sending missing
+//! values in the `default_left[i]`
 //! direction, matching the exact semantics of [`RegTree`].
 //! Categorical internal nodes (`split_type[i] == 1`) carry their category set
 //! in the tree's `categories` / `categories_nodes` / `categories_segments` /
@@ -320,17 +322,20 @@
 //! `expectile_loss_param.expectile_alpha`,
 //! `aft_loss_param.{aft_loss_distribution, aft_loss_distribution_scale}`)
 //! becomes the parameters of the model's [`Objective`](crate::objective::Objective)
-//! ([`ModelObjective::built_in`]), `scale_pos_weight` for every `RegLossObj`
-//! objective (`reg:squarederror`, `reg:gamma`, and the logistic ones); absent
-//! fields take XGBoost's defaults, and parameters the objective does not read
+//! ([`ModelObjective::built_in`]). XGBoost 3.5 stores `scale_pos_weight`
+//! only for logistic objectives and omits the Poisson block. hessboost
+//! also reads and preserves nondefault weights for `reg:squarederror` and
+//! `reg:gamma` and explicit Poisson bounds in the older blocks. XGBoost
+//! ignores these on load. Parameters the objective does not read
 //! are dropped (e.g. `reg_loss_param.scale_pos_weight` of
 //! `reg:squaredlogerror`). The alpha lists are XGBoost's array strings
 //! (`"[0.1,0.5,0.9]"`, `(..)` also read); `reg:absoluteerror` and
 //! `survival:cox` have no block. A value that does not parse, or an invalid
 //! parameter of the objective (e.g. an empty or unsorted alpha list), is a
-//! format error. An objective hessboost does not implement imports by its
-//! name alone ([`ModelObjective::built_in`] is `None`): its model predicts
-//! margins.
+//! format error. Unrecognized objectives import by name alone
+//! ([`ModelObjective::built_in`] is `None`): their models predict margins.
+//! Import refuses `reg:squaredlog1perror` because its `log1p` link is
+//! required to recover even the margins.
 //!
 //! ## `base_score`
 //!
@@ -350,7 +355,9 @@
 //! links). Multiclass objectives (and any objective that cannot be
 //! reconstructed) pass the values through unchanged, as XGBoost does:
 //! softmax's inverse link is the identity, while its forward transform
-//! normalizes across classes.
+//! normalizes across classes. For `count:poisson`, `reg:tweedie` and
+//! `survival:cox`, XGBoost 3.5 floors intercepts at `1e-6` before taking
+//! the logarithm. Import preserves smaller intercepts in pre-3.5 files.
 //!
 //! `learner_model_param.num_target` is XGBoost's output count
 //! (`ObjFunction::Targets`): [`BoostedModel::n_outputs`] for non-multiclass
@@ -494,8 +501,7 @@ pub struct BoostedModel {
     /// The objective, which drives the prediction transform and XGBoost
     /// export.
     objective: ModelObjective,
-    /// The `max_delta_step` training used (XGBoost stores it with
-    /// `count:poisson`), kept as stored.
+    /// The `max_delta_step` training used, kept as stored.
     max_delta_step: f64,
     /// The stored `num_class`: a multiclass objective's class count, `0`
     /// otherwise (a custom model keeps what it was saved with).
@@ -782,7 +788,7 @@ impl BoostedModel {
     /// and dropped whenever the objective changes.
     pub(crate) fn transform(&self) -> &Transform {
         self.transform
-            .get_or_init(|| Transform::of(&self.objective, self.max_delta_step, self.n_targets))
+            .get_or_init(|| Transform::of(&self.objective, self.n_targets))
     }
 
     /// Contribution weight of tree `i` (`1.0` when weights are absent, e.g. for
@@ -1376,23 +1382,21 @@ impl BoostedModel {
     /// The loss of the model's built-in objective (`None` for another
     /// objective, whose predictions are margins).
     pub(crate) fn rebuild_objective(&self) -> Option<Result<Arc<dyn Loss>>> {
-        rebuild_objective(&self.objective, self.max_delta_step, self.n_targets)
+        rebuild_objective(&self.objective, self.n_targets)
     }
 }
 
-/// The loss of `objective` for a model with `n_targets` label columns that
-/// trained with `max_delta_step`: `None` for an objective the crate does not
+/// The loss of `objective` for a model with `n_targets` label columns:
+/// `None` for an objective the crate does not
 /// implement (custom losses).
 fn rebuild_objective(
     objective: &ModelObjective,
-    max_delta_step: f64,
     n_targets: usize,
 ) -> Option<Result<Arc<dyn Loss>>> {
     objective.built_in().map(|objective| {
         objective.build_loss(&LossContext {
             n_targets,
             exceedance_weight: None,
-            max_delta_step,
             shared_tree_seed: None,
             // Keys training draws only (XE-NDCG); predictions never read it.
             seed: 0,

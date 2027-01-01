@@ -576,7 +576,7 @@ impl CompactModel {
     pub fn predict(&self, data: &DMatrix) -> Result<super::Predictions> {
         let margin = self.predict_margin(data)?;
         let meta = &self.meta;
-        Ok(Transform::of(&meta.objective, meta.max_delta_step, meta.n_targets).predictions(margin))
+        Ok(Transform::of(&meta.objective, meta.n_targets).predictions(margin))
     }
 
     /// The serialized model (the exact bytes it was parsed from).

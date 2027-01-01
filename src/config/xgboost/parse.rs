@@ -80,6 +80,7 @@ impl Flat {
             tree_method,
             grow_policy,
             max_bin,
+            max_cat_to_onehot,
             monotone_constraints,
             interaction_constraints,
             num_parallel_tree,
@@ -150,6 +151,7 @@ impl Flat {
             tree_method: tree_method.unwrap_or(d.tree_method),
             grow_policy: grow_policy.unwrap_or(d.grow_policy),
             max_bin: max_bin.unwrap_or(d.max_bin),
+            max_cat_to_onehot: max_cat_to_onehot.unwrap_or(d.max_cat_to_onehot),
             monotone_constraints: monotone_constraints.unwrap_or(d.monotone_constraints),
             interaction_constraints: interaction_constraints.unwrap_or(d.interaction_constraints),
             num_parallel_tree: num_parallel_tree.unwrap_or(d.num_parallel_tree),
@@ -626,7 +628,7 @@ impl TrainingParams {
     /// XGBoost options hessboost implements at one setting only
     /// (`updater = "coord_descent"` with `booster = gblinear`,
     /// `feature_selector = "cyclic"`, `lambdarank_pair_method = "topk"`,
-    /// `max_cat_to_onehot = 4`, `max_cat_threshold = 64`, and `verbosity = 0`,
+    /// `max_cat_threshold = 64`, and `verbosity = 0`,
     /// since hessboost writes no log output) are accepted at
     /// that setting. XGBoost's `0` for `max_depth`, `max_leaves`, and
     /// `nthread` reads as `None` (no limit, the global pool), and

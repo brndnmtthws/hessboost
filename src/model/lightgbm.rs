@@ -542,7 +542,7 @@ fn map_objective(
     let max_delta_step = if name == "poisson" {
         parameter(parameters, "poisson_max_delta_step", 0.7)?
     } else {
-        objective.default_max_delta_step()
+        0.0
     };
     let (num_class, n_outputs, n_targets) = match name {
         "multiclass" => (num_class, num_class, 1),

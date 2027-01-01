@@ -1748,7 +1748,8 @@ pub(crate) struct ScanReg {
     pub(crate) alpha: f64,
     pub(crate) max_delta_step: f64,
     pub(crate) min_child_weight: f64,
-    pub(crate) root_gain: f32,
+    pub(crate) root_gain: f64,
+    pub(crate) constrained: bool,
     pub(crate) lower: f32,
     pub(crate) upper: f32,
     pub(crate) dir: i32,
@@ -1759,12 +1760,12 @@ impl ScanReg {
     ///
     /// # Safety
     ///
-    /// `params` holds the request's (root gain, lower, upper) at `3 *
+    /// `params` holds the request's (root gain, lower, upper, constrained) at `4 *
     /// request`.
     #[inline(always)]
     pub(crate) unsafe fn new(
         reg: Regularization,
-        params: *const f32,
+        params: *const f64,
         request: u64,
         dir: i32,
     ) -> Self {
@@ -1773,34 +1774,42 @@ impl ScanReg {
             alpha: reg.alpha,
             max_delta_step: reg.max_delta_step,
             min_child_weight: reg.min_child_weight,
-            // SAFETY: `params` holds the request's three values from `3 *
+            // SAFETY: `params` holds the request's four values from `4 *
             // request` (the caller's).
-            root_gain: unsafe { ld(params, 3 * request) },
+            root_gain: unsafe { ld(params, 4 * request) },
             // SAFETY: as for `root_gain`.
-            lower: unsafe { ld(params, 3 * request + 1) },
+            lower: unsafe { ld(params, 4 * request + 1) } as f32,
             // SAFETY: as for `root_gain`.
-            upper: unsafe { ld(params, 3 * request + 2) },
+            upper: unsafe { ld(params, 4 * request + 2) } as f32,
+            // SAFETY: as for `root_gain`.
+            constrained: unsafe { ld(params, 4 * request + 3) } != 0.0,
             dir,
         }
     }
 
-    /// The scorer's child weight (`SplitScorer::score_run`'s `weight`): the
-    /// soft-thresholded gradient over `H + lambda` in `f64`,
-    /// `max_delta_step`, rounded to `f32`, then clamped to the node's bounds.
     #[inline(always)]
-    fn weight(&self, g: f64, h: f64) -> f32 {
-        let t = if g > self.alpha {
+    fn threshold(&self, g: f64) -> f64 {
+        if g > self.alpha {
             g - self.alpha
         } else if g < -self.alpha {
             g + self.alpha
         } else {
             0.0
-        };
-        let mut w = -t / (h + self.lambda);
+        }
+    }
+
+    #[inline(always)]
+    fn weight(&self, g: f64, h: f64) -> f64 {
+        let mut w = -self.threshold(g) / (h + self.lambda);
         if self.max_delta_step != 0.0 && w.abs() > self.max_delta_step {
             w = self.max_delta_step.copysign(w);
         }
-        let w = w as f32;
+        w
+    }
+
+    #[inline(always)]
+    fn bounded_weight(&self, g: f64, h: f64) -> f32 {
+        let w = self.weight(g, h) as f32;
         if w < self.lower {
             self.lower
         } else if w > self.upper {
@@ -1819,22 +1828,39 @@ impl ScanReg {
             + 2.0 * self.alpha * f64::from(w.abs()))
     }
 
+    /// XGBoost 3.5 histogram gain without monotone constraints.
+    #[inline(always)]
+    fn hist_gain(&self, g: f64, h: f64) -> f64 {
+        if self.max_delta_step == 0.0 {
+            let t = self.threshold(g);
+            t * t / (h + self.lambda)
+        } else {
+            let w = self.weight(g, h);
+            -(2.0 * g * w + (h + self.lambda) * (w * w) + 2.0 * self.alpha * w.abs())
+        }
+    }
+
     /// One candidate's loss change, `-inf` when a child is invalid or the
     /// monotone direction is violated (`SplitScorer::score_run`).
     #[inline(always)]
     pub(crate) fn score(&self, lg: f64, lh: f64, rg: f64, rh: f64) -> f32 {
         let valid =
             lh > 0.0 && rh > 0.0 && lh >= self.min_child_weight && rh >= self.min_child_weight;
-        let wl = self.weight(lg, lh);
-        let wr = self.weight(rg, rh);
+        if !valid {
+            return f32::NEG_INFINITY;
+        }
+        if !self.constrained {
+            return (self.hist_gain(lg, lh) + self.hist_gain(rg, rh) - self.root_gain) as f32;
+        }
+        let wl = self.bounded_weight(lg, lh);
+        let wr = self.bounded_weight(rg, rh);
         let monotone = match self.dir.cmp(&0) {
             Ordering::Greater => wl <= wr,
             Ordering::Less => wl >= wr,
             Ordering::Equal => true,
         };
-        let chg = (self.gain(lg, lh, wl) as f32 + self.gain(rg, rh, wr) as f32) - self.root_gain;
-        if valid && monotone {
-            chg
+        if monotone && wl != wr {
+            (self.gain(lg, lh, wl) + self.gain(rg, rh, wr) - self.root_gain) as f32
         } else {
             f32::NEG_INFINITY
         }
@@ -1897,7 +1923,7 @@ unsafe fn chain_row(w: u32) -> *mut F64x2 {
 }
 
 /// A numeric scan's tasks: `tasks[4 t..]` for `t < n_tasks`, each request's
-/// `totals` and `params` (root gain, lower, upper), whether every feature
+/// `totals` and `params` (root gain, lower, upper, constrained), whether every feature
 /// is dense (no backward pass), and whether the tree's histograms are
 /// certified exact.
 #[repr(C)]
@@ -1906,7 +1932,7 @@ pub struct NumericTasks {
     pub tasks: *const u32,
     pub n_tasks: u64,
     pub totals: *const F64x2,
-    pub params: *const f32,
+    pub params: *const f64,
     pub dense: i32,
     pub exact: u32,
 }
@@ -1939,7 +1965,7 @@ pub struct NumericResults {
 /// every warp is whole and indexes a chain row, in a one-dimensional grid
 /// of any size. `tasks` holds `4 * n_tasks` words, `meta` `4 * n_tasks`
 /// and `acc` `n_tasks` entries; `totals` and `params` (root gain, lower,
-/// upper) hold every request the tasks name; `feature_first` holds entries
+/// upper, constrained) hold every request the tasks name; `feature_first` holds entries
 /// `f` and `f + 1` of each task's feature `f`, with `feature_first[f] <=
 /// feature_first[f + 1] <= total_bins`; and `pool` holds `total_bins` bins
 /// for each task's slot.

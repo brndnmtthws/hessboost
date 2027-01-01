@@ -149,7 +149,7 @@ pub(super) fn model_to_value(model: &BoostedModel) -> Result<Value> {
         "tree_info": tree_info,
         "trees": trees,
     });
-    // DART: XGBoost 3.4.1 keeps the booster name `gbtree` and stores the
+    // DART: XGBoost keeps the booster name `gbtree` and stores the
     // per-tree weights alongside the trees.
     if model.shrinkage().is_none() && model.has_non_unit_tree_weights() {
         let weight_drop: Vec<Value> = (0..n_trees).map(|t| json!(model.tree_weight(t))).collect();
@@ -159,7 +159,7 @@ pub(super) fn model_to_value(model: &BoostedModel) -> Result<Value> {
     let base_score = format_base_score(model.base_scores(), &*objective_impl);
 
     Ok(json!({
-        "version": [3, 4, 2],
+        "version": [3, 5, 0],
         "learner": {
             "attributes": {},
             "feature_names": [],
@@ -239,12 +239,25 @@ pub(super) fn model_from_value(root: &Value) -> Result<BoostedModel> {
         .unwrap_or("reg:squarederror")
         .to_string();
     reject_extension_objective(&objective)?;
+    if objective == "reg:squaredlog1perror" {
+        // The fallback for unrecognized objectives treats base_score as a
+        // margin, which would return incorrect margins for this log1p link.
+        return Err(HessboostError::model_format(
+            "unsupported XGBoost objective `reg:squaredlog1perror`",
+        ));
+    }
 
+    // XGBoost 3.5 removed the implicit Poisson step bound and floored
+    // three log-link intercepts. Keep the earlier rules for older files.
+    let legacy = root
+        .get("version")
+        .and_then(|v| Some((v.get(0)?.as_u64()?, v.get(1)?.as_u64()?)))
+        .is_some_and(|version| version < (3, 5));
     // Parameter blocks come from the file: the objective's own parameters
     // are checked as its constructors check them; parameters it does not
     // read (e.g. `tweedie_regression_param` of `reg:squarederror`) are
     // dropped.
-    let stored = objective_params_from_json(&objective, objective_json)?;
+    let stored = objective_params_from_json(&objective, objective_json, legacy)?;
     let max_delta_step = stored.max_delta_step;
     let objective = ModelObjective::from_stored(&objective, &stored, num_class)?;
     let name = objective.name();
@@ -252,7 +265,7 @@ pub(super) fn model_from_value(root: &Value) -> Result<BoostedModel> {
         Some(Objective::Quantile(_) | Objective::Expectile(_)) => 1,
         _ => num_target,
     };
-    let objective_impl = build_objective(&objective, n_targets, max_delta_step)?;
+    let objective_impl = build_objective(&objective, n_targets)?;
     let n_outputs = match &objective_impl {
         Some(objective) => objective.n_outputs(),
         None if num_class >= 2 => num_class,
@@ -285,7 +298,7 @@ pub(super) fn model_from_value(root: &Value) -> Result<BoostedModel> {
         trees.push(tree);
     }
 
-    // DART weights (XGBoost 3.4.1 stores them next to the trees under the
+    // DART weights (XGBoost stores them next to the trees under the
     // `gbtree` name); absent for plain gbtree models. Indexed by XGBoost tree
     // position, so they follow their trees through the reordering.
     let tree_weights = match model.get("weight_drop") {
@@ -317,7 +330,7 @@ pub(super) fn model_from_value(root: &Value) -> Result<BoostedModel> {
         .get("base_score")
         .and_then(Value::as_str)
         .ok_or_else(|| HessboostError::model_format("missing/invalid `base_score`"))?;
-    let base_margins = parse_base_score(base_score, objective_impl.as_deref(), n_outputs)?;
+    let base_margins = parse_base_score(base_score, objective_impl.as_deref(), n_outputs, legacy)?;
 
     let mut imported = BoostedModel::from_parts(
         trees,

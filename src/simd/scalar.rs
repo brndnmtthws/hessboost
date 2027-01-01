@@ -1,7 +1,7 @@
 //! Scalar formulas shared by dispatch fallbacks and NEON tails.
 
 use super::{
-    BINARY_LOG_LOSS_EPSILON, LOG_LOSS_EPSILON, MIN_POSITIVE_PREDICTION, RowWeights, sigmoid_scalar,
+    BINARY_LOG_LOSS_EPSILON, LOG_LOSS_EPSILON, RowWeights, prediction_floor, sigmoid_scalar,
 };
 use crate::objective::GradPair;
 
@@ -32,16 +32,14 @@ pub(super) fn poisson_gradient(
     preds: &[f32],
     labels: &[f32],
     weights: Option<&[f32]>,
-    max_delta_step: f32,
     out: &mut [GradPair],
     range: std::ops::Range<usize>,
 ) {
     for index in range {
         let weight = weights.map_or(1.0, |values| values[index]);
-        out[index] = GradPair::new(
-            (preds[index].exp() - labels[index]) * weight,
-            (preds[index] + max_delta_step).exp() * weight,
-        );
+        let mu = preds[index].exp();
+        let y = labels[index];
+        out[index] = GradPair::new((mu - y) * weight, (2.0 * mu + y) * weight / 3.0);
     }
 }
 
@@ -53,8 +51,6 @@ pub(super) fn gamma_gradient(
     out: &mut [GradPair],
     range: std::ops::Range<usize>,
 ) {
-    // XGBoost `GammaDeviance`: `p = expf(x)`, `g = 1 - y / p`, `h = y / p`,
-    // times `RegLossObj`'s weight (scaled for a label of exactly 1).
     for index in range {
         let label = labels[index];
         let mut weight = weights.map_or(1.0, |values| values[index]);
@@ -63,7 +59,7 @@ pub(super) fn gamma_gradient(
         }
         let p = preds[index].exp();
         let scaled = label / p;
-        out[index] = GradPair::new((1.0 - scaled) * weight, scaled * weight);
+        out[index] = GradPair::new((1.0 - scaled) * weight, (2.0 * scaled + 1.0) / 3.0 * weight);
     }
 }
 
@@ -79,12 +75,9 @@ pub(super) fn tweedie_gradient(
         let weight = weights.map_or(1.0, |values| values[index]);
         let margin = preds[index];
         let label = labels[index];
-        let exp_1 = ((1.0 - rho) * margin).exp();
-        let exp_2 = ((2.0 - rho) * margin).exp();
-        out[index] = GradPair::new(
-            (-label * exp_1 + exp_2) * weight,
-            (-label * (1.0 - rho) * exp_1 + (2.0 - rho) * exp_2) * weight,
-        );
+        let a = label * ((1.0 - rho) * margin).exp();
+        let b = ((2.0 - rho) * margin).exp();
+        out[index] = GradPair::new((b - a) * weight, (rho * a + (3.0 - rho) * b) * weight / 3.0);
     }
 }
 
@@ -174,6 +167,34 @@ pub(super) fn log_loss(
     })
 }
 
+/// `poisson-nloglik` includes `log(y!)`. Cache common integer counts so
+/// scoring another round only needs a lookup. Non-integral labels use Γ.
+pub(super) fn log_factorial(y: f32) -> f64 {
+    use std::sync::LazyLock;
+    static SMALL: LazyLock<[f64; 256]> = LazyLock::new(|| {
+        let mut table = [0.0; 256];
+        for n in 2..table.len() {
+            table[n] = table[n - 1] + (n as f64).ln();
+        }
+        table
+    });
+    let n = y as usize;
+    if n < SMALL.len() && y == n as f32 {
+        SMALL[n]
+    } else {
+        crate::objective::distributional::special::ln_gamma(f64::from(y) + 1.0)
+    }
+}
+
+/// Tweedie at power 1 omits the Poisson normalizing constant.
+fn poisson_without_constant(y: f64, p: f64) -> f64 {
+    if y == 0.0 || p.is_infinite() {
+        p
+    } else {
+        p - y * p.ln()
+    }
+}
+
 pub(super) fn positive_nloglik<const GAMMA: bool>(
     preds: &[f32],
     labels: &[f32],
@@ -181,12 +202,12 @@ pub(super) fn positive_nloglik<const GAMMA: bool>(
     range: std::ops::Range<usize>,
 ) -> (f64, f64) {
     weighted_sum(weights, range, |index| {
-        let prediction = f64::from(preds[index]).max(MIN_POSITIVE_PREDICTION);
+        let prediction = f64::from(preds[index]).clamp(prediction_floor::<GAMMA>(), f64::INFINITY);
         let label = f64::from(labels[index]);
         if GAMMA {
             label / prediction + prediction.ln()
         } else {
-            prediction - label * prediction.ln()
+            log_factorial(labels[index]) + poisson_without_constant(label, prediction)
         }
     })
 }
@@ -199,8 +220,11 @@ pub(super) fn tweedie_nloglik(
     range: std::ops::Range<usize>,
 ) -> (f64, f64) {
     weighted_sum(weights, range, |index| {
-        let prediction = f64::from(preds[index]).max(MIN_POSITIVE_PREDICTION);
+        let prediction = f64::from(preds[index]);
         let label = f64::from(labels[index]);
+        if rho == 1.0 {
+            return poisson_without_constant(label, prediction);
+        }
         let first = label * prediction.powf(1.0 - rho) / (1.0 - rho);
         let second = prediction.powf(2.0 - rho) / (2.0 - rho);
         -first + second

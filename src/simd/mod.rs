@@ -12,7 +12,10 @@ mod scalar;
 const LOG_LOSS_EPSILON: f64 = 1e-15;
 /// XGBoost's binary `logloss` floor (`float eps = 1e-16`), widened to `f64`.
 const BINARY_LOG_LOSS_EPSILON: f64 = 1e-16f32 as f64;
-const MIN_POSITIVE_PREDICTION: f64 = 1e-8;
+/// XGBoost floors the mean differently for each log-likelihood metric.
+const fn prediction_floor<const GAMMA: bool>() -> f64 {
+    if GAMMA { 1e-6f32 as f64 } else { 1e-16 }
+}
 
 use crate::objective::GradPair;
 
@@ -497,14 +500,13 @@ pub(crate) fn poisson_gradient(
     preds: &[f32],
     labels: &[f32],
     weights: Option<&[f32]>,
-    max_delta_step: f32,
     out: &mut [GradPair],
 ) {
     dispatch_gradient!(
         gradient_gate(preds, labels, weights, out),
-        aarch64::poisson_gradient(preds, labels, weights, max_delta_step, out)
+        aarch64::poisson_gradient(preds, labels, weights, out)
     );
-    scalar::poisson_gradient(preds, labels, weights, max_delta_step, out, 0..preds.len());
+    scalar::poisson_gradient(preds, labels, weights, out, 0..preds.len());
 }
 
 pub(crate) fn gamma_gradient(
@@ -616,10 +618,8 @@ pub(crate) fn softmax_scalar(values: &mut [f32]) {
     }
 }
 
-/// XGBoost's `SoftmaxMultiClassObj::GetGradient` for one row: the shift is
-/// `max(f32::MIN_POSITIVE, preds...)` (upstream seeds `wmax` with
-/// `numeric_limits<float>::min()`), the exponentials are summed in `f64`, and
-/// `p = expf(x - wmax) / (float)wsum`.
+/// XGBoost's `MulticlassGradientCpu` shifts by the row maximum, sums
+/// exponentials in `f64`, and uses the absolute residual as curvature.
 pub(super) fn softmax_gradient_row_scalar(
     preds: &[f32],
     label: usize,
@@ -627,7 +627,7 @@ pub(super) fn softmax_gradient_row_scalar(
     min_hess: f32,
     out: &mut [GradPair],
 ) {
-    let mut wmax = f32::MIN_POSITIVE;
+    let mut wmax = f32::MIN;
     for &value in preds {
         wmax = value.max(wmax);
     }
@@ -638,8 +638,8 @@ pub(super) fn softmax_gradient_row_scalar(
     let wsum = wsum as f32;
     for (class, (output, &prediction)) in out.iter_mut().zip(preds).enumerate() {
         let p = (prediction - wmax).exp() / wsum;
-        let h = (2.0 * p * (1.0 - p) * weight).max(min_hess);
         let g = if class == label { p - 1.0 } else { p };
+        let h = (g.abs() * weight).max(min_hess);
         *output = GradPair::new(g * weight, h);
     }
 }

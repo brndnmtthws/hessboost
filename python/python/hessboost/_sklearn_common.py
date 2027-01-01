@@ -59,6 +59,7 @@ class _HessboostModel(BaseEstimator):
         max_depth: int | None = None,
         max_leaves: int | None = None,
         max_bin: int | None = None,
+        max_cat_to_onehot: int | None = None,
         grow_policy: _GrowPolicy | None = None,
         learning_rate: float | None = None,
         objective: str | None = None,
@@ -95,6 +96,7 @@ class _HessboostModel(BaseEstimator):
         self.max_depth = max_depth
         self.max_leaves = max_leaves
         self.max_bin = max_bin
+        self.max_cat_to_onehot = max_cat_to_onehot
         self.grow_policy = grow_policy
         self.learning_rate = learning_rate
         self.objective = objective
@@ -133,6 +135,7 @@ class _HessboostModel(BaseEstimator):
         ("max_depth", "max_depth"),
         ("max_leaves", "max_leaves"),
         ("max_bin", "max_bin"),
+        ("max_cat_to_onehot", "max_cat_to_onehot"),
         ("grow_policy", "grow_policy"),
         ("learning_rate", "eta"),
         ("booster", "booster"),

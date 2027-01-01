@@ -6,11 +6,13 @@
 use super::{HistTreeBuilder, NodeCtx, Search};
 use crate::data::ghist::GHistIndex;
 use crate::data::quantile::HistCuts;
-use crate::tree::builder::categorical::sweep_categorical;
+use crate::tree::builder::categorical::{CategorySearch, sweep_categorical};
 use crate::tree::builder::groups::{CategoryGroups, LegalCuts, NodeGroups};
-use crate::tree::builder::shared::{InteractionState, permits, rayon_available, xgb_node_gain};
+use crate::tree::builder::shared::{
+    InteractionState, hist_gain, permits, rayon_available, xgb_gain_given_weight, xgb_weight,
+};
 use crate::tree::builder::split::{
-    NumericInput, NumericScan, SplitScorer, for_each_numeric_split, scan_numeric_pair,
+    NumericInput, NumericScan, ParentGain, SplitScorer, for_each_numeric_split, scan_numeric_pair,
     with_scan_scratch,
 };
 use crate::tree::builder::{BestSplit, need_replace, xgb_update};
@@ -27,8 +29,8 @@ const SCAN_TASK_BINS: usize = 2048;
 impl HistTreeBuilder<'_> {
     /// Find the best split for `node` from its histogram, enumerating each
     /// sampled feature's bins as XGBoost's histogram evaluator does
-    /// ([`for_each_numeric_split`]). Candidates are scored and compared with
-    /// XGBoost's `f32` arithmetic and tie rule, so near-equal gains resolve
+    /// ([`for_each_numeric_split`]). Candidates are scored in `f64` and
+    /// compared with XGBoost's `f32` tie rule, so near-equal gains resolve
     /// the same way. Monotone bounds are honored through the bounded child
     /// weights. With LightGBM split options enabled the search is delegated
     /// to [`SplitOptions::evaluate`](crate::tree::builder::lightgbm::SplitOptions::evaluate).
@@ -57,7 +59,7 @@ impl HistTreeBuilder<'_> {
                 legal: &[],
             };
             if let Some(best) = self.merge_lazily(&search, &feature_subset) {
-                return best;
+                return self.threshold(best, node);
             }
         }
         // Each plain numeric feature's legal cuts, by feature id (empty
@@ -89,7 +91,15 @@ impl HistTreeBuilder<'_> {
         } else {
             self.numeric_scans(&search, &feature_subset)
         };
-        self.merge(&search, &feature_subset, scans)
+        self.threshold(self.merge(&search, &feature_subset, scans), node)
+    }
+
+    pub(super) fn threshold(&self, best: BestSplit, node: NodeCtx) -> BestSplit {
+        if best.loss_chg > self.node_scorer(node).root_gain.tolerance() {
+            best
+        } else {
+            BestSplit::none()
+        }
     }
 
     /// [`scan_numeric_splits`] of every plain numeric feature of
@@ -128,9 +138,16 @@ impl HistTreeBuilder<'_> {
 
     /// The node's scorer (no monotone direction yet).
     pub(super) fn node_scorer(&self, node: NodeCtx) -> SplitScorer<'_> {
+        let reg = &self.config.reg;
+        let root_gain = if self.config.cons.is_active() {
+            let w = xgb_weight(node.stats, reg, node.bounds);
+            ParentGain::Constrained(xgb_gain_given_weight(node.stats, reg, w))
+        } else {
+            ParentGain::Hist(hist_gain(reg, node.stats))
+        };
         SplitScorer {
-            reg: &self.config.reg,
-            root_gain: xgb_node_gain(node.stats, &self.config.reg, node.bounds),
+            reg,
+            root_gain,
             bounds: node.bounds,
             dir: 0,
         }
@@ -200,9 +217,12 @@ impl HistTreeBuilder<'_> {
                 &category_stats(cuts, hist, f),
                 total,
                 &scorer,
-                f,
-                self.reuse.as_ref().map(|r| r as &dyn CategoricalPenalty),
-                category.as_ref(),
+                CategorySearch {
+                    feature: f,
+                    max_cat_to_onehot: self.config.params.max_cat_to_onehot,
+                    penalty: self.reuse.as_ref().map(|r| r as &dyn CategoricalPenalty),
+                    groups: category.as_ref(),
+                },
             );
             return;
         }
@@ -286,7 +306,18 @@ impl HistTreeBuilder<'_> {
                 let mut probe = BestSplit::none();
                 let scorer = self.scorer(node_scorer, f);
                 let stats = category_stats(cuts, hist, f);
-                sweep_categorical(&mut probe, &stats, node.stats, &scorer, f, None, None);
+                sweep_categorical(
+                    &mut probe,
+                    &stats,
+                    node.stats,
+                    &scorer,
+                    CategorySearch {
+                        feature: f,
+                        max_cat_to_onehot: self.config.params.max_cat_to_onehot,
+                        penalty: None,
+                        groups: None,
+                    },
+                );
                 // Only a positive loss change replaces the empty split.
                 (probe.loss_chg > 0.0).then_some(probe.loss_chg as f32)
             } else {

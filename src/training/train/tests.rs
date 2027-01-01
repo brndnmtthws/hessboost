@@ -82,6 +82,25 @@ fn approx_constant_hessian_cuts_do_not_depend_on_thread_count() {
     }
 }
 
+/// A gain below the old fixed floor can be significant relative to the
+/// parent. An explicit `gamma` still rules it out.
+#[test]
+fn tiny_split_gains_follow_the_parent_scale() {
+    let d = labeled_dense(&[0.0, 1.0], 2, 1, &[-1e-4, 1e-4]);
+    for method in [TreeMethod::Hist, TreeMethod::Approx, TreeMethod::Exact] {
+        let fit = |gamma| {
+            let params = TrainingParams::builder()
+                .tree_method(method)
+                .gamma(gamma)
+                .build()
+                .unwrap();
+            train(&params, &d, 1).unwrap().trees()[0].num_nodes()
+        };
+        assert_eq!(fit(0.0), 3, "{method:?}");
+        assert_eq!(fit(1e-6), 1, "{method:?}");
+    }
+}
+
 /// Zero-weight rows are not sketched, so one whose value lies beyond the
 /// last cut is binned into the last bin but routed right of a split on
 /// it by the finished tree. Linear leaves must then be fitted from raw
@@ -926,6 +945,9 @@ fn custom_metric_matches_builtin_rmse_early_stopping() {
     let params = TrainingParams::builder()
         .objective(Objective::SquaredError(RegLoss::default()))
         .max_depth(3)
+        // Stop splitting before the last bits of the two reductions
+        // decide which round improves on an almost perfect fit.
+        .gamma(1e-6)
         .eta(0.3)
         .build()
         .unwrap();
@@ -1075,11 +1097,21 @@ fn count_base_score_is_in_reported_space() {
 }
 
 /// `base_score` is checked against the trained loss's output domain: a
-/// logistic loss refuses a probability outside `(0, 1)`, and an
+/// logistic loss refuses a probability outside `[0, 1]`, and an
 /// identity-link custom loss accepts one.
 #[test]
 fn base_score_domain_follows_the_trained_loss() {
     let d = labeled_dense(&[0.0, 1.0], 2, 1, &[0.0, 1.0]);
+    for endpoint in [0.0, 1.0] {
+        let params = TrainingParams::builder()
+            .objective(Objective::BinaryLogistic(RegLoss::default()))
+            .base_score(endpoint)
+            .build()
+            .unwrap();
+        let margin = train(&params, &d, 0).unwrap().base_score();
+        assert!(margin.is_finite());
+        assert_eq!(margin.is_sign_positive(), endpoint == 1.0);
+    }
     let outside = TrainingParams::builder()
         .objective(Objective::BinaryLogistic(RegLoss::default()))
         .base_score(2.0)

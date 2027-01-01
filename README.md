@@ -37,8 +37,8 @@ gradients and second derivatives (Newton boosting).
   confidence bands, explainable boosting machines (EBMs), distributional
   boosting, SGLB uncertainty, tree-based diffusion, in-place updates, and
   compact models.
-- **XGBoost compatible.** Accepts standard XGBoost parameter, objective,
-  and metric names, with bidirectional JSON and UBJSON model interchange.
+- **XGBoost compatible.** Tested against XGBoost 3.5.0. Accepts standard
+  parameter, objective, and metric names, with bidirectional JSON and UBJSON model interchange.
 
 ## Getting started
 
@@ -164,12 +164,14 @@ See [`python/README.md`](python/README.md).
 
 - **Core boosting:** `gbtree`, `dart`, and `gblinear` boosters, boosted random forests,
   and `exact`, `hist`, and `approx` tree methods with native missing-value and categorical support.
+  Categorical splits default to one-hot; set `max_cat_to_onehot=4` for the earlier partition threshold.
 - **Objectives & metrics:** Regression (squared, log, Huber, quantile, expectile),
   exceedance probabilities over a threshold ladder (`reg:exceedance`, non-crossing `P(y ≥ k)`),
   with per-threshold loss weights, log-loss, finite-grid Brier and tail-weighted CRPS
   (`exceedance-brier`, `exceedance-twcrps`), [calibration and capped expected shortfall](https://docs.rs/hessboost/latest/hessboost/metric/tail/),
   binary/multiclass classification, ranking (LambdaMART, XE-NDCG), count, and survival (Cox, AFT),
-  plus typed objective and metric APIs and custom loss hooks. Quantile and absolute-error models can
+  plus typed objective and metric APIs and custom loss hooks. Gamma regression defaults to
+  `gamma-deviance`. Quantile and absolute-error models can
   set each leaf to the exact residual quantile of its rows (`leaf_estimation_method = exact`).
 - **Validation & workflow:** Cross-validation (including purged and forward time-series folds,
   optionally at caller-given block starts such as calendar-aligned walk-forward blocks, or over
@@ -216,6 +218,7 @@ See [`python/README.md`](python/README.md).
 ## Not implemented
 
 - Distributed and external-memory training.
+- XGBoost 3.5's new `reg:normal` and `reg:squaredlog1perror` objectives and `multi_projection_ratio`.
 - CLI and C bindings.
 - A few XGBoost options exist at one setting only, and a few metrics are
   missing; the [API docs](https://docs.rs/hessboost/latest/hessboost/#not-implemented)

@@ -2,15 +2,28 @@
 //! partition enumeration), shared by the histogram and exact builders.
 
 use super::groups::CategoryGroups;
-use super::shared::xgb_calc_weight;
 use super::split::SplitScorer;
 use super::{BestSplit, Children, Score, need_replace};
 use crate::tree::gain::GradStats;
 use crate::tree::reuse::CategoricalPenalty;
 
-/// XGBoost's default `max_cat_to_onehot`: categorical features with fewer
-/// categories enumerate one-hot splits instead of partitions.
-pub(super) const MAX_CAT_TO_ONEHOT: usize = 4;
+/// `CalcWeightCat`: order categories by their unregularized weights.
+pub(super) fn category_weight(stats: GradStats) -> f32 {
+    if stats.hess <= 0.0 {
+        0.0
+    } else {
+        (-stats.grad / stats.hess) as f32
+    }
+}
+
+/// Settings for one categorical feature's search.
+#[derive(Clone, Copy)]
+pub(super) struct CategorySearch<'a> {
+    pub feature: u32,
+    pub max_cat_to_onehot: u32,
+    pub penalty: Option<&'a dyn CategoricalPenalty>,
+    pub groups: Option<&'a CategoryGroups<'a>>,
+}
 
 /// XGBoost's default `max_cat_threshold`: the most categories one side of a
 /// partition split enumerates.
@@ -29,7 +42,7 @@ struct CatCandidate {
 /// ascending order with its node statistics (zero when the node has none);
 /// `total` is the node's statistics, including missing values.
 ///
-/// - Fewer than [`MAX_CAT_TO_ONEHOT`] categories (`EnumerateOneHot`): each
+/// - Fewer than `max_cat_to_onehot` categories (`EnumerateOneHot`): each
 ///   category alone on one side, with missing values on either side.
 /// - Otherwise (`EnumeratePart`): categories stably sorted by their weight
 ///   (`CalcWeightCat`), then scanned forward (a growing prefix of the order
@@ -50,12 +63,18 @@ pub(super) fn sweep_categorical(
     cats: &[(u32, GradStats)],
     total: GradStats,
     scorer: &SplitScorer,
-    feature: u32,
-    penalty: Option<&dyn CategoricalPenalty>,
-    groups: Option<&CategoryGroups>,
+    search: CategorySearch<'_>,
 ) {
+    let CategorySearch {
+        feature,
+        max_cat_to_onehot,
+        penalty,
+        groups,
+    } = search;
     let n = cats.len();
-    let reg = scorer.reg;
+    if n == 0 {
+        return;
+    }
     let score = |children: Children, set: &dyn Fn() -> Vec<u32>| {
         let mut score = scorer.loss_chg(children.left, children.right)?;
         if let Some(penalty) = penalty {
@@ -89,7 +108,7 @@ pub(super) fn sweep_categorical(
         }
     };
 
-    if n < MAX_CAT_TO_ONEHOT {
+    if n < max_cat_to_onehot as usize {
         let mut present = GradStats::default();
         for &(_, stats) in cats {
             present.add(stats);
@@ -121,14 +140,7 @@ pub(super) fn sweep_categorical(
         return;
     }
 
-    let weight = |s: GradStats| -> f32 {
-        if s.hess < reg.min_child_weight {
-            0.0
-        } else {
-            xgb_calc_weight(s, reg) as f32
-        }
-    };
-    let keys: Vec<f32> = cats.iter().map(|&(_, s)| weight(s)).collect();
+    let keys: Vec<f32> = cats.iter().map(|&(_, s)| category_weight(s)).collect();
     let mut sorted: Vec<usize> = (0..n).collect();
     sorted.sort_by(|&l, &r| {
         keys[l]
@@ -192,11 +204,26 @@ mod tests {
         let mut best = BestSplit::none();
         let scorer = SplitScorer {
             reg: &reg,
-            root_gain: xgb_node_gain(total, &reg, Bounds::default()),
+            root_gain: crate::tree::builder::split::ParentGain::Exact(xgb_node_gain(
+                total,
+                &reg,
+                Bounds::default(),
+            )),
             bounds: Bounds::default(),
             dir: 0,
         };
-        sweep_categorical(&mut best, cats, total, &scorer, 0, None, None);
+        sweep_categorical(
+            &mut best,
+            cats,
+            total,
+            &scorer,
+            CategorySearch {
+                feature: 0,
+                max_cat_to_onehot: 4,
+                penalty: None,
+                groups: None,
+            },
+        );
         best
     }
 

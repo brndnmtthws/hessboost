@@ -21,8 +21,8 @@
 //! missing direction's legal cuts form one interval ([`LegalCuts`]), read
 //! off the `k`-th smallest lowest and `k`-th largest highest positions. A
 //! one-hot candidate (one category against the rest) is not a cut of one
-//! order; [`CategoryGroups::one_hot`] counts the groups by their sets of
-//! categories instead. All of it is integer counting, the same in any row
+//! order; [`CategoryGroups::one_hot`] counts groups containing each category
+//! and groups containing only it. All of it is integer counting, the same in any row
 //! order and on any number of threads, in memory that follows the node's
 //! rows: the layout and its code tables are the node's, and a feature's
 //! pass keeps only its counts.
@@ -33,7 +33,6 @@ use std::ops::Range;
 use rayon::prelude::*;
 
 use super::SplitPos;
-use super::categorical::MAX_CAT_TO_ONEHOT;
 use super::shared::rayon_available;
 use crate::config::TrainingParams;
 use crate::data::DMatrix;
@@ -338,7 +337,9 @@ impl NodeGroups {
         f: usize,
         start: impl Fn() -> F + Sync,
     ) -> F {
-        if self.chunks.len() > 2 && rayon_available() {
+        // Each fold keeps counts per bin. When there are more bins than
+        // rows in a chunk, keep one copy to bound memory for wide features.
+        if self.chunks.len() > 2 && ghist.cuts().num_bins(f) <= CHUNK_ROWS && rayon_available() {
             let folds: Vec<F> = self
                 .chunks
                 .par_windows(2)
@@ -552,39 +553,59 @@ impl<P: Fn(u32) -> u32> GroupFold for Tally<P> {
     }
 }
 
-/// The bit of missing values in a [`CategorySets`] set.
-const MISSING_BIT: u32 = 1 << ONE_HOT_MAX;
+/// Counts for a single category, indexed by whether the group also has
+/// missing entries. `only` excludes groups with any other present category.
+#[derive(Default)]
+struct CategoryCount {
+    seen: bool,
+    holding: [usize; 2],
+    only: [usize; 2],
+}
 
-/// A [`GroupFold`] of a one-hot feature (at most [`ONE_HOT_MAX`]
-/// categories): the groups counted by the set of categories their rows
-/// hold, with [`MISSING_BIT`] for a group some row of which misses the
-/// feature.
+/// One pass over the groups, with linear space in the category count.
 #[derive(Default)]
 struct CategorySets {
-    /// The current group's categories and entries.
-    mask: u32,
+    bins: Vec<CategoryCount>,
+    touched: Vec<usize>,
     count: usize,
-    /// Groups by set.
-    groups: [usize; 1 << (ONE_HOT_MAX + 1)],
+    missing: usize,
+    all_missing: usize,
 }
 
 impl GroupFold for CategorySets {
     #[inline(always)]
     fn entry(&mut self, bin: u32) {
-        self.mask |= 1 << bin;
+        let bin = bin as usize;
+        if !self.bins[bin].seen {
+            self.bins[bin].seen = true;
+            self.touched.push(bin);
+        }
         self.count += 1;
     }
 
     #[inline(always)]
     fn end_group(&mut self, size: usize) {
-        let missing = if self.count < size { MISSING_BIT } else { 0 };
-        self.groups[(self.mask | missing) as usize] += 1;
-        (self.mask, self.count) = (0, 0);
+        let missing = usize::from(self.count < size);
+        self.missing += missing;
+        self.all_missing += usize::from(self.count == 0);
+        let only = usize::from(self.touched.len() == 1);
+        for bin in self.touched.drain(..) {
+            let counts = &mut self.bins[bin];
+            counts.seen = false;
+            counts.holding[missing] += 1;
+            counts.only[missing] += only;
+        }
+        self.count = 0;
     }
 
     fn merge(&mut self, other: Self) {
-        for (total, groups) in self.groups.iter_mut().zip(other.groups) {
-            *total += groups;
+        self.missing += other.missing;
+        self.all_missing += other.all_missing;
+        for (total, counts) in self.bins.iter_mut().zip(other.bins) {
+            for i in 0..2 {
+                total.holding[i] += counts.holding[i];
+                total.only[i] += counts.only[i];
+            }
         }
     }
 }
@@ -626,45 +647,33 @@ impl CategoryGroups<'_> {
         self.ordered(&order)
     }
 
-    /// Each category's legality as a one-hot candidate. The feature has at
-    /// most [`ONE_HOT_MAX`] categories (the one-hot searches enumerate
-    /// fewer than `max_cat_to_onehot`).
+    /// Count groups that reach the category and subtract groups confined
+    /// to that side from the total to count the opposite child.
     pub(super) fn one_hot(&self) -> OneHot {
         let n_bins = self.ghist.cuts().num_bins(self.feature);
-        assert!(n_bins <= ONE_HOT_MAX, "one-hot categories fit a mask");
         let node = self.node;
-        let sets = node
-            .fold(self.ghist, self.feature, CategorySets::default)
-            .groups;
-        // The groups holding a member of `side` (missing values one).
-        let holding = |side: u32| -> usize {
-            sets.iter()
-                .enumerate()
-                .filter(|&(set, _)| set as u32 & side != 0)
-                .map(|(_, &groups)| groups)
-                .sum()
-        };
-        let every = (1u32 << n_bins) - 1;
-        let legal = |side: u32, rest: u32| holding(side) >= node.min && holding(rest) >= node.min;
+        let sets = node.fold(self.ghist, self.feature, || CategorySets {
+            bins: (0..n_bins).map(|_| CategoryCount::default()).collect(),
+            ..CategorySets::default()
+        });
+        let legal =
+            |holding: usize, only: usize| holding >= node.min && node.n_groups() - only >= node.min;
         let mut one_hot = OneHot {
             alone: Vec::with_capacity(n_bins),
             with_missing: Vec::with_capacity(n_bins),
         };
-        for bin in 0..n_bins {
-            let category = 1u32 << bin;
-            let others = every & !category;
-            one_hot.alone.push(legal(category, others | MISSING_BIT));
+        for bin in sets.bins {
             one_hot
-                .with_missing
-                .push(legal(category | MISSING_BIT, others));
+                .alone
+                .push(legal(bin.holding.iter().sum(), bin.only[0]));
+            one_hot.with_missing.push(legal(
+                bin.holding[0] + sets.missing,
+                bin.only[0] + bin.only[1] + sets.all_missing,
+            ));
         }
         one_hot
     }
 }
-
-/// The most categories [`CategoryGroups::one_hot`] takes: the one-hot
-/// searches' (below XGBoost's `max_cat_to_onehot`).
-pub(super) const ONE_HOT_MAX: usize = MAX_CAT_TO_ONEHOT - 1;
 
 /// A node's present entries regrouped by feature: feature `f`'s are
 /// `entries[start[f]..start[f + 1]]`, each its row's index in the node's
@@ -1276,9 +1285,6 @@ mod tests {
                                 "trial {trial} order {order:?} cut {cut} missing low {missing_low}"
                             );
                         }
-                    }
-                    if n_bins > ONE_HOT_MAX {
-                        continue;
                     }
                     let one_hot = category.one_hot();
                     for bin in 0..n_bins {

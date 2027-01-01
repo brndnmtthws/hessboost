@@ -3,7 +3,7 @@
 
 use super::curve::{Auc, AucPr};
 use super::distributional::{DistCrps, DistNll};
-use super::elementwise::{Mape, PseudoHuberError, Rmsle};
+use super::elementwise::{GammaDeviance, Mape, PseudoHuberError, Rmsle};
 use super::quantile::{ExceedanceBrier, ExceedanceLogLoss, ExpectileError, QuantileError};
 use super::ranking::{MeanAveragePrecision, Ndcg, Precision};
 use super::survival::{AftNLogLik, CoxNLogLik, IntervalRegressionAccuracy};
@@ -28,8 +28,7 @@ pub struct Cutoff {
 }
 
 impl Cutoff {
-    /// No cutoff: `ndcg` and `map` score the whole list; `pre` without a
-    /// cutoff scores the top 32, as XGBoost does, and is still named `pre`.
+    /// No cutoff: `ndcg`, `map` and `pre` score the whole list.
     pub fn all() -> Self {
         Cutoff { top_k: None }
     }
@@ -98,8 +97,10 @@ pub enum EvalMetric {
     MLogLoss,
     /// Multiclass error rate (`merror`).
     MError,
-    /// Poisson negative log-likelihood (`poisson-nloglik`).
+    /// Poisson negative log-likelihood (`poisson-nloglik`), including `ln Γ(y + 1)`.
     PoissonNLogLik,
+    /// Mean Gamma deviance (`gamma-deviance`), the default for `reg:gamma`.
+    GammaDeviance,
     /// Gamma negative log-likelihood (`gamma-nloglik`).
     GammaNLogLik,
     /// Tweedie negative log-likelihood (`tweedie-nloglik@rho`) at this
@@ -190,6 +191,7 @@ impl EvalMetric {
             EvalMetric::MLogLoss => "mlogloss",
             EvalMetric::MError => "merror",
             EvalMetric::PoissonNLogLik => "poisson-nloglik",
+            EvalMetric::GammaDeviance => "gamma-deviance",
             EvalMetric::GammaNLogLik => "gamma-nloglik",
             EvalMetric::TweedieNLogLik(tweedie) => {
                 return Cow::Owned(tweedie_name(tweedie.variance_power()));
@@ -261,6 +263,7 @@ impl EvalMetric {
                 num_class: classes()?,
             }),
             EvalMetric::PoissonNLogLik => Box::new(PoissonNLogLik),
+            EvalMetric::GammaDeviance => Box::new(GammaDeviance),
             EvalMetric::GammaNLogLik => Box::new(GammaNLogLik),
             EvalMetric::TweedieNLogLik(tweedie) => {
                 Box::new(TweedieNLogLik::new(tweedie.variance_power()))
@@ -340,6 +343,7 @@ impl EvalMetric {
             "mlogloss" => EvalMetric::MLogLoss,
             "merror" => EvalMetric::MError,
             "poisson-nloglik" => EvalMetric::PoissonNLogLik,
+            "gamma-deviance" => EvalMetric::GammaDeviance,
             "gamma-nloglik" => EvalMetric::GammaNLogLik,
             "tweedie-nloglik" => EvalMetric::TweedieNLogLik(tweedie_power(name, suffix)?),
             "ndcg" => EvalMetric::Ndcg(cutoff()?),

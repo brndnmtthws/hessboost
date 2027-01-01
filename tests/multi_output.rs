@@ -604,6 +604,7 @@ fn categorical_children_keep_xgboost_priority() {
     for policy in [GrowPolicy::DepthWise, GrowPolicy::LossGuide] {
         let params = TrainingParams::builder()
             .grow_policy(policy)
+            .max_cat_to_onehot(4)
             .max_depth(2)
             .max_leaves(3);
         assert_margins(&one_round_margins(params, &d), &want);

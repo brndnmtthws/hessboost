@@ -2,8 +2,8 @@
 //! Poisson, Gamma, and Tweedie. All predict `exp(margin)`.
 
 use super::{
-    GradPair, Loss, OutputDomain, check_base_score_domain, check_label_domain, inverse_log_link,
-    log_link, newton_intercepts, weighted_label_mean,
+    GradPair, Loss, OutputDomain, bounded_log_link, check_base_score_domain, check_label_domain,
+    inverse_log_link, log_link, newton_intercepts, weighted_label_mean,
 };
 use crate::K_RT_EPS_F32;
 use crate::data::MetaInfo;
@@ -25,53 +25,31 @@ fn poisson_deviance(margin: f32, label: f32) -> f64 {
 
 /// The log-link intercept of XGBoost's `FitInterceptGlmLike`: the
 /// (weighted) label mean through the link.
-fn log_label_mean(info: &MetaInfo) -> Vec<f32> {
-    let mut margin = [weighted_label_mean(info.label_values(), info.weights)];
-    log_link(&mut margin);
-    margin.to_vec()
+fn log_label_mean(loss: &dyn Loss, info: &MetaInfo) -> Vec<f32> {
+    let mut margin = vec![weighted_label_mean(info.label_values(), info.weights)];
+    loss.probs_to_margins(&mut margin);
+    margin
 }
 
-/// Emit the `pred_transform`/`probs_to_margins`/`validate_base_score`
+/// Emit the `pred_transform`/`probs_to_margins`
 /// hooks shared by the log-link objectives (all predict `exp(margin)`). The
-/// link is XGBoost's `ProbToMargin`, `ln(v)` in `f32`.
+/// link is XGBoost's `ProbToMargin`, with an intercept floor except for Gamma.
 macro_rules! log_link_objective {
-    () => {
+    ($link:ident) => {
         fn pred_transform(&self, preds: &mut [f32]) {
             inverse_log_link(preds);
         }
 
         fn probs_to_margins(&self, scores: &mut [f32]) {
-            log_link(scores);
-        }
-
-        fn validate_base_score(&self, base_score: f64) -> Result<()> {
-            check_base_score_domain(base_score, OutputDomain::Positive)
+            $link(scores);
         }
     };
 }
 
-/// Poisson regression (`count:poisson`). Gradient is `exp(m) − y`. The Hessian is
-/// stabilized by `max_delta_step` (default 0.7 in XGBoost) via
-/// `exp(m + max_delta_step)`.
-#[derive(Debug, Clone, Copy)]
-pub struct Poisson {
-    max_delta_step: f32,
-}
-
-impl Poisson {
-    /// Create with the given Hessian-stabilizing max delta step.
-    pub fn new(max_delta_step: f32) -> Self {
-        Poisson { max_delta_step }
-    }
-}
-
-impl Default for Poisson {
-    fn default() -> Self {
-        Poisson {
-            max_delta_step: 0.7,
-        }
-    }
-}
+/// Poisson regression (`count:poisson`). With `μ = exp(m)`, gradient
+/// `μ − y` and bounded-step curvature `(2μ + y)/3`.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Poisson;
 
 impl Loss for Poisson {
     fn name(&self) -> &'static str {
@@ -85,7 +63,6 @@ impl Loss for Poisson {
         weights: Option<&[f32]>,
         out: &mut [GradPair],
     ) {
-        let max_delta_step = self.max_delta_step;
         super::rowwise_gradient(
             labels.len(),
             1,
@@ -93,16 +70,14 @@ impl Loss for Poisson {
             labels,
             weights,
             out,
-            |p, l, w, o| {
-                crate::simd::poisson_gradient(p, l, w, max_delta_step, o);
-            },
+            crate::simd::poisson_gradient,
         );
     }
 
-    log_link_objective!();
+    log_link_objective!(bounded_log_link);
 
     fn base_margins_info(&self, info: &MetaInfo) -> Vec<f32> {
-        log_label_mean(info)
+        log_label_mean(self, info)
     }
 
     fn pointwise_loss(&self) -> Option<super::PointwiseLoss<'_>> {
@@ -119,12 +94,8 @@ impl Loss for Poisson {
 }
 
 /// Gamma regression (`reg:gamma`), a log-link objective for positive
-/// targets: XGBoost's `RegLossObj<GammaDeviance>`. With `p = exp(m)` in
-/// `f32`, gradient `1 − y/p` and Hessian `y/p`, both times the row weight,
-/// which `scale_pos_weight` multiplies for a label of exactly `1`. The
-/// intercept is the (weighted) label mean through the link, or with
-/// `scale_pos_weight != 1` XGBoost's Newton step (`FitIntercept`) on the
-/// reweighted gradients.
+/// targets. With `p = exp(m)`, gradient `1 − y/p` and bounded-step curvature
+/// `(2y/p + 1)/3`. Non-unit `scale_pos_weight` is a hessboost extension.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Gamma {
     scale_pos_weight: f32,
@@ -169,14 +140,17 @@ impl Loss for Gamma {
         );
     }
 
-    log_link_objective!();
+    log_link_objective!(log_link);
+
+    fn validate_base_score(&self, base_score: f64) -> Result<()> {
+        check_base_score_domain(base_score, OutputDomain::Positive)
+    }
 
     fn base_margins_info(&self, info: &MetaInfo) -> Vec<f32> {
-        // XGBoost `RegLossObj::InitEstimation`, as for `reg:squarederror`.
         if (self.scale_pos_weight - 1.0).abs() > K_RT_EPS_F32 {
             return newton_intercepts(self, info);
         }
-        log_label_mean(info)
+        log_label_mean(self, info)
     }
 
     fn pointwise_loss(&self) -> Option<super::PointwiseLoss<'_>> {
@@ -195,7 +169,7 @@ impl Loss for Gamma {
     }
 
     fn default_metric(&self) -> EvalMetric {
-        EvalMetric::GammaNLogLik
+        EvalMetric::GammaDeviance
     }
 }
 
@@ -249,10 +223,10 @@ impl Loss for TweedieLoss {
         );
     }
 
-    log_link_objective!();
+    log_link_objective!(bounded_log_link);
 
     fn base_margins_info(&self, info: &MetaInfo) -> Vec<f32> {
-        log_label_mean(info)
+        log_label_mean(self, info)
     }
 
     fn pointwise_loss(&self) -> Option<super::PointwiseLoss<'_>> {
@@ -312,7 +286,7 @@ mod tests {
     #[test]
     fn poisson_gradient_at_log_mean_is_zero_sum() {
         // At margin = log(y) the gradient exp(m)-y = 0.
-        let obj = Poisson::default();
+        let obj = Poisson;
         let labels = [2.0f32, 5.0];
         let preds = [2.0f32.ln(), 5.0f32.ln()];
         let out = gradient_pairs(&obj, &preds, &labels, None);
@@ -331,17 +305,14 @@ mod tests {
         assert_relative_eq!(out[0].grad, 0.0, epsilon = 1e-5);
     }
 
-    /// `scale_pos_weight` multiplies the weight of the rows labeled exactly
-    /// 1 only, and the intercept becomes the Newton step from margin 0,
-    /// `Σ w'(y − 1) / Σ w'y`, through `exp` and back.
+    /// Positive-label weighting also scales the bounded-step curvature.
     #[test]
     fn gamma_scale_pos_weight_reweights_rows_labeled_one() {
         let obj = Gamma::new(2.0);
         let out = gradient_pairs(&obj, &[0.0, 0.0], &[1.0, 4.0], Some(&[3.0, 3.0]));
         assert_eq!(out[0], GradPair::new(0.0, 6.0)); // (1 - 1) * 6, 1 * 6
-        assert_eq!(out[1], GradPair::new(-9.0, 12.0)); // (1 - 4) * 3, 4 * 3
-        // Labels 1 (weight 2) and 3: (0 + 2) / (2 + 3) = 0.4.
-        let mut expected = [0.4f32];
+        assert_eq!(out[1], GradPair::new(-9.0, 9.0));
+        let mut expected = [2.0 / (2.0 + 7.0 / 3.0)];
         obj.pred_transform(&mut expected);
         obj.probs_to_margins(&mut expected);
         assert_eq!(base_margins(&obj, &[1.0, 3.0], None), expected.to_vec());
@@ -358,11 +329,16 @@ mod tests {
 
     /// The log-link intercept is `ln(mean)` in f32 (XGBoost
     /// `FitInterceptGlmLike` + `ProbToMargin`); with weights it is the
-    /// weighted mean, and a zero mean maps to `-inf` like XGBoost (which the
-    /// trainer rejects rather than floors).
+    /// weighted mean. Only Poisson and Tweedie floor it.
     #[test]
     fn log_link_intercept_is_ln_of_mean() {
-        let obj = Poisson::default();
+        let obj = Poisson;
+        for loss in [&obj as &dyn Loss, &TweedieLoss::default()] {
+            assert_eq!(
+                base_margins(loss, &[0.0, 0.0], None),
+                vec![K_RT_EPS_F32.ln()]
+            );
+        }
         assert_eq!(base_margins(&obj, &[2.0, 6.0], None), vec![4f32.ln()]);
         let w = [3.0f32, 1.0];
         assert_eq!(base_margins(&obj, &[2.0, 6.0], Some(&w)), vec![3f32.ln()]);

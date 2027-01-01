@@ -3,8 +3,8 @@
 //! among the candidates a histogram now offers, scored exactly as the
 //! histogram builder scores them.
 
-use super::shared::xgb_node_gain;
-use super::split::{SplitScorer, for_each_numeric_split};
+use super::shared::hist_gain;
+use super::split::{ParentGain, SplitScorer, for_each_numeric_split};
 use crate::data::quantile::HistCuts;
 use crate::tree::constraints::Bounds;
 use crate::tree::gain::{GradStats, RegParams};
@@ -41,7 +41,7 @@ pub(crate) fn rank_split(
     let bounds = Bounds::default();
     let scorer = SplitScorer {
         reg,
-        root_gain: xgb_node_gain(total, reg, bounds),
+        root_gain: ParentGain::Hist(hist_gain(reg, total)),
         bounds,
         dir: 0,
     };

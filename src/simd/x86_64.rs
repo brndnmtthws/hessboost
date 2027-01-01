@@ -183,9 +183,7 @@ unsafe fn row_reduce<const K: usize>(
 
 /// Softmax of the `WIDTH / K` rows held in one vector, or `None` when a row is
 /// non-finite or spans more than [`MAX_FAST_EXP_INPUT`]: the probabilities of
-/// `SoftmaxMultiClassObj::GetGradient`, which shifts by
-/// `max(f32::MIN_POSITIVE, row...)` (rows whose maximum is at least
-/// `MIN_POSITIVE` are shifted by it alone).
+/// `MulticlassGradientCpu`, shifted by each row's maximum.
 #[inline]
 #[target_feature(enable = "avx2,fma")]
 unsafe fn short_softmax_batch<const K: usize>(preds: *const f32) -> Option<__m256> {
@@ -193,12 +191,7 @@ unsafe fn short_softmax_batch<const K: usize>(preds: *const f32) -> Option<__m25
     // values at `preds`.
     unsafe {
         let values = _mm256_loadu_ps(preds);
-        // `maxps` returns its second operand when either is NaN, so keep the
-        // row maximum second to preserve NaN lanes for the range guard.
-        let maximum = _mm256_max_ps(
-            _mm256_set1_ps(f32::MIN_POSITIVE),
-            row_reduce::<K>(values, _mm256_max_ps),
-        );
+        let maximum = row_reduce::<K>(values, _mm256_max_ps);
         let minimum = row_reduce::<K>(values, _mm256_min_ps);
         // NaNs propagate through min/max and infinities give a non-finite
         // range, so this ordered comparison fails for such rows.
@@ -211,7 +204,7 @@ unsafe fn short_softmax_batch<const K: usize>(preds: *const f32) -> Option<__m25
         }
         let exp = exp_f32(_mm256_sub_ps(values, maximum));
         let sum = row_reduce::<K>(exp, _mm256_add_ps);
-        Some(_mm256_mul_ps(exp, _mm256_div_ps(_mm256_set1_ps(1.0), sum)))
+        Some(_mm256_div_ps(exp, sum))
     }
 }
 
@@ -296,17 +289,10 @@ pub(super) unsafe fn short_softmax_gradient<const K: usize>(
                         None => one,
                     };
                     let indicator = class_indicator::<K>(label);
-                    let grad = _mm256_mul_ps(_mm256_sub_ps(probability, indicator), weight);
-                    let hess = _mm256_max_ps(
-                        _mm256_mul_ps(
-                            _mm256_mul_ps(
-                                _mm256_mul_ps(probability, _mm256_set1_ps(2.0)),
-                                _mm256_sub_ps(one, probability),
-                            ),
-                            weight,
-                        ),
-                        minimum,
-                    );
+                    let residual = _mm256_sub_ps(probability, indicator);
+                    let grad = _mm256_mul_ps(residual, weight);
+                    let magnitude = _mm256_andnot_ps(_mm256_set1_ps(-0.0), residual);
+                    let hess = _mm256_max_ps(_mm256_mul_ps(magnitude, weight), minimum);
                     store_pairs(out.as_mut_ptr().add(base), grad, hess);
                 }
                 None => {

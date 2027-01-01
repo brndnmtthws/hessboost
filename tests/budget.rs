@@ -226,8 +226,8 @@ fn budget_models_are_ordinary_gbtree_models() {
 }
 
 /// Each supported objective's pointwise loss has the objective's gradient as
-/// its margin derivative (and, except for Poisson's `max_delta_step`
-/// safeguard, its Hessian as the second derivative).
+/// its margin derivative. Check the training curvature against either the
+/// second derivative or the objective's bounded-step or majorizing formula.
 #[test]
 fn pointwise_losses_differentiate_to_the_objective_gradients() {
     let weighted = || RegLoss::new(2.0).unwrap();
@@ -264,13 +264,19 @@ fn pointwise_losses_differentiate_to_the_objective_gradients() {
                     (d1 - grad).abs() <= tol(grad),
                     "{name} y={y} m={m}: {d1} vs {grad}"
                 );
-                if name != "count:poisson" {
-                    let hess = f64::from(out[0].hess);
-                    assert!(
-                        (d2 - hess).abs() <= tol(hess),
-                        "{name} y={y} m={m}: {d2} vs {hess}"
-                    );
-                }
+                let mu = m.exp();
+                let curvature = match name {
+                    "reg:pseudohubererror" => f64::from(1.0 / (m - y).hypot(1.0)),
+                    "count:poisson" => f64::from((2.0 * mu + y) / 3.0),
+                    "reg:gamma" => f64::from((2.0 * y / mu + 1.0) / 3.0),
+                    "reg:tweedie" => f64::from(f32::midpoint(mu.sqrt(), y / mu.sqrt())),
+                    _ => d2,
+                };
+                let hess = f64::from(out[0].hess);
+                assert!(
+                    (curvature - hess).abs() <= tol(hess),
+                    "{name} y={y} m={m}: {curvature} vs {hess}"
+                );
             }
         }
     }
@@ -346,10 +352,8 @@ fn unbounded_stopping_rounds_override_trains() {
     assert_eq!(train(usize::MAX), train(1 << 40));
 }
 
-/// A lone positive count among 999 zeros: an unbounded Newton leaf would step
-/// its margin by about `+157`, overflowing the next round's gradients and
-/// turning every prediction into NaN. The `max_delta_step` bound keeps the
-/// steps, and so the predictions, finite and moving toward the labels.
+/// Poisson's bounded-step curvature keeps even an isolated positive count's
+/// predictions finite and moving toward the labels without a leaf clamp.
 #[test]
 fn poisson_leaf_steps_are_bounded() {
     let n = 1000;
@@ -372,12 +376,31 @@ fn poisson_leaf_steps_are_bounded() {
     );
 }
 
-/// A tree whose step overflows the training loss is not appended: a lone
-/// `1e-30` Gamma label among ones gets a leaf of about `−3·10²⁹`, whose loss
-/// `y/μ` is infinite (and would turn the next gradients, and every
-/// prediction, into NaN).
+/// A tree whose step overflows the training loss is not appended. Use
+/// exact Gamma curvature here: the built-in loss now bounds its steps.
 #[test]
 fn non_finite_steps_are_not_appended() {
+    use hessboost::objective::{Loss, PointwiseLoss};
+    struct ExactGamma;
+    impl Loss for ExactGamma {
+        fn name(&self) -> &'static str {
+            "custom:exact_gamma"
+        }
+        fn gradient(&self, preds: &[f32], labels: &[f32], _: Option<&[f32]>, out: &mut [GradPair]) {
+            for ((g, p), y) in out.iter_mut().zip(preds).zip(labels) {
+                let ratio = y / p.exp();
+                *g = GradPair::new(1.0 - ratio, ratio);
+            }
+        }
+        fn pointwise_loss(&self) -> Option<PointwiseLoss<'_>> {
+            Some(Box::new(|m, y| {
+                f64::from(y) * (-f64::from(m)).exp() + f64::from(m)
+            }))
+        }
+        fn default_metric(&self) -> EvalMetric {
+            EvalMetric::GammaNLogLik
+        }
+    }
     let n = 1000;
     let mut x = vec![0.0f32; n];
     x[n - 1] = 1.0;
@@ -385,7 +408,11 @@ fn non_finite_steps_are_not_appended() {
     y[n - 1] = 1e-30;
     let data = labeled_dense(&x, 1, &y);
     let result = train_with_budget(
-        &params(Objective::Gamma(RegLoss::default())),
+        &TrainingParams::builder()
+            .objective(Objective::custom(ExactGamma))
+            .base_score(0.0)
+            .build()
+            .unwrap(),
         &data,
         &BudgetConfig::new(0.5),
     )

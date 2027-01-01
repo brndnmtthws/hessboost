@@ -134,8 +134,9 @@ mod tests {
         assert_relative_eq!(out[1].grad, 1.0 / 3.0, epsilon = 1e-6);
         // instance 1, correct class 2: grad = 1/3 - 1
         assert_relative_eq!(out[5].grad, 1.0 / 3.0 - 1.0, epsilon = 1e-6);
-        // hess = 2 * p * (1-p) = 2 * 1/3 * 2/3
-        assert_relative_eq!(out[0].hess, 2.0 * (1.0 / 3.0) * (2.0 / 3.0), epsilon = 1e-6);
+        // Absolute-residual curvature bounds the unregularized leaf step by 1.
+        assert_relative_eq!(out[0].hess, 2.0 / 3.0, epsilon = 1e-6);
+        assert_relative_eq!(out[1].hess, 1.0 / 3.0, epsilon = 1e-6);
     }
 
     /// Class intercepts are centered log frequencies: `ln(p_c + 1e-6)` minus

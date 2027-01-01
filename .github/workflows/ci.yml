@@ -222,19 +222,7 @@ jobs:
           isolate-objects-cache: true
           cache-links: true
           cache-generation: parity
-      # uv's cache keeps the XGBoost wheel it builds from the source tarball
-      # (over three minutes with CMake). `uv cache prune --ci` below drops
-      # what uv can download again, so the saved cache is mostly that wheel.
-      # Each uv release reads its own versioned cache buckets, so the key
-      # names the uv that built the wheel.
-      - id: uv
-        run: echo "version=$(uv --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6
-        with:
-          path: ~/.cache/uv
-          key: uv-parity-${{ runner.os }}-${{ runner.arch }}-${{ steps.uv.outputs.version }}-${{ hashFiles('scripts/requirements-*.txt') }}
-          restore-keys: uv-parity-${{ runner.os }}-${{ runner.arch }}-${{ steps.uv.outputs.version }}-
-      - name: Generate fixtures from XGBoost 3.4.2
+      - name: Generate fixtures from XGBoost 3.5.0
         run: uv run --with-requirements scripts/requirements-xgboost.txt python scripts/gen_fixtures.py
       - name: Generate LightGBM import fixtures from LightGBM 4.7.0
         run: uv run --with-requirements scripts/requirements-lightgbm.txt python scripts/gen_lightgbm_fixtures.py
@@ -243,7 +231,6 @@ jobs:
         run: mise exec -- cargo nextest run --test parity --test lightgbm_parity --release --run-ignored only --no-capture
       - name: Export parity (reload in XGBoost)
         run: uv run --with-requirements scripts/requirements-xgboost.txt python scripts/check_exports.py
-      - run: uv cache prune --ci
 
   semver:
     name: semver compatibility

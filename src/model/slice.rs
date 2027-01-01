@@ -18,10 +18,8 @@ impl BoostedModel {
     /// returns (see [`Self::predict_margin`]).
     ///
     /// `step` must be at least 1 and the range non-empty and within
-    /// [`Self::num_boost_rounds`]. XGBoost 3.4.2 additionally trips an
-    /// internal check when `end - begin` is not a multiple of `step`; here
-    /// every step selects `ceil((end - begin) / step)` iterations, matching
-    /// XGBoost wherever it succeeds.
+    /// [`Self::num_boost_rounds`]. As in XGBoost 3.5, a slice selects
+    /// `ceil((end - begin) / step)` iterations.
     ///
     /// # Errors
     ///

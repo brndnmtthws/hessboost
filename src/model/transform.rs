@@ -45,17 +45,16 @@ impl std::fmt::Debug for Transform {
 }
 
 impl Transform {
-    /// The transform of a model whose objective is `objective`, trained with
-    /// `max_delta_step` on `n_targets` label columns. A built-in objective
+    /// The transform of `objective` on `n_targets` label columns. A built-in objective
     /// the loaders accepted always rebuilds ([`super::check_objective_width`]).
-    pub(crate) fn of(objective: &ModelObjective, max_delta_step: f64, n_targets: usize) -> Self {
+    pub(crate) fn of(objective: &ModelObjective, n_targets: usize) -> Self {
         if objective
             .built_in()
             .is_some_and(Objective::predicts_class_index)
         {
             return Transform::ClassIndex;
         }
-        match rebuild_objective(objective, max_delta_step, n_targets) {
+        match rebuild_objective(objective, n_targets) {
             Some(Ok(loss)) => Transform::Loss(loss),
             Some(Err(_)) | None => Transform::Margins,
         }

@@ -40,6 +40,7 @@ fn xgboost_spellings_parse_and_round_trip() {
         ("learning_rate", json!(0.1)),
         ("reg_lambda", json!(2.0)),
         ("max_delta_step", json!(0.0)),
+        ("max_cat_to_onehot", json!(4)),
     ])
     .unwrap();
     assert_eq!(
@@ -63,6 +64,7 @@ fn xgboost_spellings_parse_and_round_trip() {
     assert_eq!(p.interaction_constraints, [vec![0, 1], vec![2]]);
     assert_eq!((p.eta, p.lambda), (0.1, 2.0));
     assert_eq!(p.max_delta_step, MaxDeltaStep::Unbounded);
+    assert_eq!(p.max_cat_to_onehot, 4);
 
     let flat = p.to_xgboost().unwrap();
     let back = TrainingParams::from_xgboost(flat.clone()).unwrap();

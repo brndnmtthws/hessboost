@@ -354,7 +354,7 @@ pub(crate) struct TweedieNLogLik {
 impl TweedieNLogLik {
     fn new(rho: f64) -> Self {
         TweedieNLogLik {
-            rho,
+            rho: f64::from(rho as f32),
             name: tweedie_name(rho),
         }
     }
@@ -364,7 +364,7 @@ impl TweedieNLogLik {
 /// precision, six significant digits, then the shortest form (`1.0` ->
 /// `1`), which Rust's `Display` gives.
 pub(super) fn tweedie_name(rho: f64) -> String {
-    let rounded: f64 = format!("{rho:.5e}").parse().unwrap_or(rho);
+    let rounded: f64 = format!("{:.5e}", rho as f32).parse().unwrap_or(rho);
     format!("tweedie-nloglik@{rounded}")
 }
 
@@ -510,7 +510,7 @@ impl Metric for CustomMetric {
 #[cfg(test)]
 mod tests {
     use super::curve::{Auc, AucPr};
-    use super::elementwise::{Mape, PseudoHuberError, Rmsle};
+    use super::elementwise::{GammaDeviance, Mape, PseudoHuberError, Rmsle};
     use super::ranking::{MeanAveragePrecision, Precision};
     use super::survival::{AftNLogLik, CoxNLogLik, IntervalRegressionAccuracy};
     use super::*;
@@ -656,6 +656,7 @@ mod tests {
             "mlogloss",
             "merror",
             "poisson-nloglik",
+            "gamma-deviance",
             "gamma-nloglik",
             "tweedie-nloglik@1.5",
             "tweedie-nloglik@1",
@@ -692,6 +693,28 @@ mod tests {
             EvalMetric::from_xgboost("nope", &source),
             Err(HessboostError::Unknown { .. })
         ));
+    }
+
+    #[test]
+    fn poisson_normalization_and_log_likelihood_floors() {
+        for n in [1, 64] {
+            let (p, y) = (vec![2.0; n], vec![3.0; n]);
+            let poisson = PoissonNLogLik.eval(&p, &y, None);
+            let tweedie = TweedieNLogLik::new(1.0).eval(&p, &y, None);
+            assert_relative_eq!(poisson - tweedie, 6f64.ln(), epsilon = 1e-12);
+            let zero = vec![0.0; n];
+            assert_relative_eq!(
+                PoissonNLogLik.eval(&zero, &zero, None),
+                1e-16,
+                epsilon = 1e-28
+            );
+            assert_relative_eq!(
+                GammaNLogLik.eval(&zero, &zero, None),
+                f64::from(1e-6f32).ln(),
+                epsilon = 1e-12
+            );
+            assert_eq!(GammaDeviance.eval(&zero, &zero, None), 0.0);
+        }
     }
 
     /// The multiclass metrics read one probability per model output, so
@@ -781,12 +804,13 @@ mod tests {
             ..MetaInfo::new(&labels, Some(&weights), None)
         };
         let cell_weights = info.cell_weights().unwrap().unwrap();
-        let metrics: [Box<dyn Metric>; 10] = [
+        let metrics: [Box<dyn Metric>; 11] = [
             Box::new(Rmse),
             Box::new(Mae),
             Box::new(LogLoss),
             Box::new(ErrorRate),
             Box::new(PoissonNLogLik),
+            Box::new(GammaDeviance),
             Box::new(GammaNLogLik),
             Box::new(TweedieNLogLik::new(1.5)),
             Box::new(Rmsle),
@@ -962,6 +986,7 @@ mod tests {
             ("mlogloss", 3),
             ("merror", 3),
             ("poisson-nloglik", 1),
+            ("gamma-deviance", 1),
             ("gamma-nloglik", 1),
             ("tweedie-nloglik", 1),
             ("ndcg", 1),
@@ -1125,7 +1150,7 @@ mod tests {
         );
     }
 
-    /// Metrics report the names XGBoost 3.4.2 gives them in
+    /// Metrics report the names XGBoost 3.5.0 gives them in
     /// `evals_result`: the parsed `@k` cutoff or `@rho` power kept (so
     /// `ndcg@5` and `ndcg@10` stay apart), the power to six significant
     /// digits.

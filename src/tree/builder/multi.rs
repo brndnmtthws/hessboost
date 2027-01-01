@@ -1,6 +1,5 @@
 //! Vector-leaf histogram tree construction (`multi_strategy =
-//! multi_output_tree`), a port of XGBoost 3.4.2's CPU `MultiTargetHistBuilder`
-//! and `HistMultiEvaluator`.
+//! multi_output_tree`), following XGBoost 3.5's CPU histogram evaluator.
 //!
 //! One tree is grown for all `K` outputs at once: every node keeps a gradient
 //! histogram per *split target*, and a candidate split's score is the sum of
@@ -12,12 +11,12 @@
 //!   stored cover (`sum_hess`, used by SHAP and cover importance) is the plain
 //!   sum over targets;
 //! - unconstrained scores use the closed form `Tα(G)²/(H+λ)` per target in
-//!   `f64`, parents the gain at their `f32` weight; loss changes are compared
+//!   `f64` for both children and parents; loss changes are compared
 //!   in `f32` with XGBoost's tie rule (lower feature index wins);
 //! - numeric splits enumerate a forward pass (missing right) and, when the
 //!   feature has missing values in the node, a backward pass (missing left);
-//! - categorical features with fewer than `max_cat_to_onehot` (4, XGBoost's
-//!   default) categories enumerate one-hot splits (each category against the
+//! - categorical features with fewer than `max_cat_to_onehot`
+//!   categories enumerate one-hot splits (each category against the
 //!   rest, missing values on either side); larger ones use the partition
 //!   search, with categories ordered by the projection of their weight vector
 //!   on the parent's (`w_parent · w_category`) and at most `max_cat_threshold`
@@ -35,18 +34,17 @@
 //!
 //! Leaf weights are left unscaled; training multiplies them by `eta`.
 
-use super::categorical::{MAX_CAT_THRESHOLD, MAX_CAT_TO_ONEHOT};
+use super::categorical::{MAX_CAT_THRESHOLD, category_weight};
 use super::partition::{SplitRoute, partition_rows, with_sibling};
 use super::shared::{
-    BuilderConfig, InteractionState, LeafRows, apply_bounds, permits, rayon_available,
+    BuilderConfig, InteractionState, LeafRows, apply_bounds, hist_gain, permits, rayon_available,
     xgb_calc_weight, xgb_gain_given_weight,
 };
 use super::{SplitLocation, SplitPos, limit_or_unbounded, need_replace};
-use crate::K_RT_EPS_F32;
 use crate::config::{GrowPolicy, TrainingParams};
 use crate::data::ghist::{BinIndex, Bins, ColumnSet, Columns, GHistIndex, missing_bit};
 use crate::objective::GradPair;
-use crate::tree::gain::{GradStats, RegParams, threshold_l1};
+use crate::tree::gain::{GradStats, RegParams};
 use crate::tree::hist::feature_slices;
 use crate::tree::sampler::{ColumnSampler, FeatureSet};
 use crate::tree::{ChildLeaf, RegTree};
@@ -298,9 +296,14 @@ impl<'a> MultiTreeBuilder<'a> {
         grow.finish()
     }
 
-    /// Per-target weights' gain summed in `f64` (XGBoost's vector
-    /// `CalcGainGivenWeight`).
+    /// Use the same per-target arithmetic as the split search.
     fn gain_given_weights(&self, stats: &[GradStats], weights: &[f32]) -> f64 {
+        if !self.config.cons.is_active() {
+            return stats
+                .iter()
+                .map(|&st| hist_gain(&self.config.reg, st))
+                .sum();
+        }
         stats.iter().zip(weights).fold(0.0, |gain, (st, &w)| {
             gain + xgb_gain_given_weight(*st, &self.config.reg, w)
         })
@@ -477,8 +480,7 @@ impl Grow<'_, '_> {
             left_hess += l.hess;
             right_hess += r.hess;
             if !constrained {
-                gain += calc_gain(reg, *l);
-                gain += calc_gain(reg, *r);
+                gain += hist_gain(reg, *l) + hist_gain(reg, *r);
             }
         }
         let k = left.len() as f64;
@@ -492,8 +494,10 @@ impl Grow<'_, '_> {
         }
         for (t, (l, r)) in left.iter().zip(right).enumerate() {
             let (wl, wr) = self.split_weights(nid, t, dir, *l, *r);
-            gain += xgb_gain_given_weight(*l, reg, wl);
-            gain += xgb_gain_given_weight(*r, reg, wr);
+            if left.len() == 1 && wl == wr {
+                return f64::NEG_INFINITY;
+            }
+            gain += xgb_gain_given_weight(*l, reg, wl) + xgb_gain_given_weight(*r, reg, wr);
         }
         gain
     }
@@ -536,7 +540,12 @@ impl Grow<'_, '_> {
                 best.merge(one(f));
             }
         }
-        best
+        let tolerance = self.n_split() as f64 * f64::EPSILON * self.gain[nid].abs();
+        if f64::from(best.loss_chg) > tolerance {
+            best
+        } else {
+            Candidate::none()
+        }
     }
 
     fn evaluate_feature(&self, nid: usize, hist: &[GradStats], f: u32, best: &mut Candidate) {
@@ -553,7 +562,7 @@ impl Grow<'_, '_> {
             fe,
         };
         if cuts.is_categorical(f as usize) {
-            if fe - fs < MAX_CAT_TO_ONEHOT {
+            if fe - fs < self.b.config.params.max_cat_to_onehot as usize {
                 self.enumerate_one_hot(&bins, best);
             } else {
                 self.enumerate_partition(&bins, best);
@@ -657,19 +666,18 @@ impl Grow<'_, '_> {
             nid, hist, fs, fe, ..
         } = *bins;
         let s = self.n_split();
-        let reg = &self.b.config.reg;
         let parent = self.node_stats(nid);
         let n_bins = fe - fs;
-        // Order categories by `w_parent · w_category` (unbounded weights, as
-        // XGBoost's `CalcWeightCat`), stably.
-        let parent_w: Vec<f32> = parent
-            .iter()
-            .map(|&p| xgb_calc_weight(p, reg) as f32)
-            .collect();
+        // With one split target, use its weight directly. Projecting onto
+        // a zero parent would otherwise make all categories tie.
+        let parent_w: Vec<f32> = parent.iter().map(|&p| category_weight(p)).collect();
         let scores: Vec<f64> = (0..n_bins)
             .map(|b| {
+                if s == 1 {
+                    return f64::from(category_weight(hist[fs + b]));
+                }
                 (0..s).fold(0.0f64, |sc, t| {
-                    let w = xgb_calc_weight(hist[(fs + b) * s + t], reg) as f32;
+                    let w = category_weight(hist[(fs + b) * s + t]);
                     sc + f64::from(parent_w[t] * w)
                 })
             })
@@ -926,7 +934,7 @@ impl Grow<'_, '_> {
     /// XGBoost's `IsValidExpandEntry`.
     fn expandable(&self, e: &Entry) -> bool {
         let loss = e.best.loss_chg;
-        !(loss <= K_RT_EPS_F32
+        !(loss <= 0.0
             || loss < self.b.config.params.gamma as f32
             || e.depth == limit_or_unbounded(self.b.config.params.max_depth)
             || self.num_leaves == limit_or_unbounded(self.b.config.params.max_leaves))
@@ -1025,7 +1033,7 @@ impl Grow<'_, '_> {
                 work.into_iter().map(grow).collect()
             };
             for child in children.into_iter().flatten() {
-                if child.best.loss_chg > K_RT_EPS_F32 {
+                if child.best.loss_chg > 0.0 {
                     queue.push(child);
                 } else {
                     self.record_leaf(child.nid, child.rows);
@@ -1143,21 +1151,6 @@ fn sweep<const K: usize, const SPARSE: bool, B: BinIndex>(
             let at = bins[r].index() * s;
             add_pairs(&mut slice[at..at + s], g);
         }
-    }
-}
-
-/// XGBoost's `CalcGain` in `f64`: the closed form `Tα(G)²/(H+λ)`, or the
-/// gain at the (`f64`) clamped weight when `max_delta_step` is set.
-fn calc_gain(reg: &RegParams, st: GradStats) -> f64 {
-    if st.hess <= 0.0 {
-        return 0.0;
-    }
-    if reg.max_delta_step == 0.0 {
-        let t = threshold_l1(st.grad, reg.alpha);
-        t * t / (st.hess + reg.lambda)
-    } else {
-        let w = xgb_calc_weight(st, reg);
-        -(2.0 * st.grad * w + (st.hess + reg.lambda) * (w * w) + 2.0 * reg.alpha * w.abs())
     }
 }
 

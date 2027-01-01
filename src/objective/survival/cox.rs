@@ -2,10 +2,7 @@
 //! `objective/regression_obj.cu`).
 
 use super::abs_label_order;
-use crate::error::Result;
-use crate::objective::{
-    GradPair, Loss, OutputDomain, check_base_score_domain, inverse_log_link, log_link,
-};
+use crate::objective::{GradPair, Loss, bounded_log_link, inverse_log_link};
 
 /// Cox proportional-hazards regression (`survival:cox`) on right-censored
 /// survival times.
@@ -14,8 +11,8 @@ use crate::objective::{
 /// a right-censoring time `|y|`. The margin is the log hazard ratio and
 /// predictions are hazard ratios `exp(margin)`. Gradients are the Breslow
 /// partial-likelihood derivatives over risk sets ordered by `|y|`: rows with
-/// tied times share one risk-set denominator. The intercept is XGBoost's
-/// one-Newton-step fit from zero margins.
+/// tied times share one risk-set denominator. The loss is shift invariant,
+/// so the initial log hazard ratio is zero.
 #[derive(Debug, Clone, Copy, Default)]
 #[non_exhaustive]
 pub struct Cox;
@@ -74,11 +71,11 @@ impl Loss for Cox {
     }
 
     fn probs_to_margins(&self, scores: &mut [f32]) {
-        log_link(scores);
+        bounded_log_link(scores);
     }
 
-    fn validate_base_score(&self, base_score: f64) -> Result<()> {
-        check_base_score_domain(base_score, OutputDomain::Positive)
+    fn base_margins_info(&self, _: &crate::data::MetaInfo) -> Vec<f32> {
+        vec![0.0]
     }
 
     fn default_metric(&self) -> crate::metric::EvalMetric {

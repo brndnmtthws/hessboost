@@ -159,6 +159,8 @@ flat_params! {
     bagging_by_query: bool,
     multi_strategy: MultiStrategy,
     leaf_estimation_method: LeafEstimation,
+    quantile_kernel: crate::config::QuantileKernel,
+    quantile_non_crossing: bool,
     process_type: FlatProcess,
     refresh_leaf: bool,
     extra_trees: bool,

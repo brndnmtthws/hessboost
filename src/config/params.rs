@@ -342,6 +342,23 @@ pub enum MultiStrategy {
     MultiOutputTree,
 }
 
+/// Smoothing of `reg:quantileerror`'s pinball gradient. In units of the
+/// default bandwidth `0.04 * residual_scale`, the centered CDF `2F(x)-1`
+/// replaces `tanh(x)` in both the gradient and surrogate curvature. The
+/// compact kernels reach the unsmoothed slope at one bandwidth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum QuantileKernel {
+    /// XGBoost's logistic smoothing.
+    #[default]
+    Logistic,
+    /// Uniform density on `[-1,1]`: a clipped linear gradient.
+    Uniform,
+    /// Quadratic density `3(1-x²)/4` on `[-1,1]`.
+    Epanechnikov,
+}
+
 /// How a tree's leaf values are computed once its structure is grown.
 ///
 /// CatBoost's `leaf_estimation_method` (flat key `leaf_estimation_method`:
@@ -556,6 +573,17 @@ pub struct TrainingParams {
     /// ([`LeafEstimation`]; opt-in [`LeafEstimation::Exact`] for the quantile
     /// and absolute-error losses). CatBoost `leaf_estimation_method`.
     pub leaf_estimation: LeafEstimation,
+    /// Training-only pinball smoothing (`quantile_kernel`). Defaults to
+    /// [`QuantileKernel::Logistic`]. Supply again on continuation.
+    pub quantile_kernel: QuantileKernel,
+    /// Keep the training rows' raw quantiles ordered after every new tree.
+    /// For each leaf, keep the lowest update and raise subsequent updates
+    /// only when a row would cross. Requires ordered initial margins,
+    /// `gbtree`, vector leaves, a single tree per round and Newton leaves.
+    /// Uses all training rows, including unsampled rows. This asymmetric
+    /// constraint can widen upper tails. Unseen rows may still cross;
+    /// prediction keeps the usual monotone rearrangement.
+    pub quantile_non_crossing: bool,
 
     // ---- LightGBM tree options (opt-in) ----
     /// Extremely randomized split search (LightGBM `extra_trees`), `None`
@@ -681,6 +709,8 @@ impl Default for TrainingParams {
             multi_strategy: MultiStrategy::OneOutputPerTree,
             process_type: ProcessType::Default,
             leaf_estimation: LeafEstimation::Newton,
+            quantile_kernel: QuantileKernel::Logistic,
+            quantile_non_crossing: false,
             extra_trees: None,
             path_smooth: 0.0,
             linear_tree: None,
@@ -767,9 +797,40 @@ impl TrainingParams {
         self.validate_tree_options()?;
         self.validate_min_child_groups()?;
         self.validate_leaf_estimation()?;
+        self.checked_quantile_kernel()?;
         self.validate_sglb()?;
         self.validate_boulevard()?;
         self.validate_ebm()
+    }
+
+    fn checked_quantile_kernel(&self) -> Result<QuantileKernel> {
+        if self.quantile_kernel != QuantileKernel::Logistic {
+            ensure(
+                "quantile_kernel",
+                matches!(self.objective, Objective::Quantile(_)),
+                "requires reg:quantileerror",
+            )?;
+        }
+        if self.quantile_non_crossing {
+            ensure(
+                "quantile_non_crossing",
+                matches!(&self.objective, Objective::Quantile(q) if q.alpha().len() > 1)
+                    && self.multi_strategy == MultiStrategy::MultiOutputTree
+                    && self.booster == BoosterKind::GbTree
+                    && self.num_parallel_tree == 1
+                    && self.leaf_estimation == LeafEstimation::Newton
+                    && self.langevin.is_none()
+                    && self.model_shrink.is_none()
+                    && !self.posterior_sampling
+                    && self
+                        .monotone_constraints
+                        .iter()
+                        .all(|c| *c == Monotone::None)
+                    && !matches!(self.process_type, ProcessType::Update(_)),
+                "requires multiple quantiles, multi_output_tree, gbtree, one tree per round and Newton leaves without shrinkage, Langevin noise, monotone constraints or refresh",
+            )?;
+        }
+        Ok(self.quantile_kernel)
     }
 
     /// Exact leaves: a loss with a closed-form leaf minimizer on a plain
@@ -1615,6 +1676,7 @@ impl TrainingParams {
             shared_tree_seed: (self.multi_strategy == MultiStrategy::MultiOutputTree)
                 .then_some(self.seed),
             seed: self.seed,
+            quantile_kernel: self.checked_quantile_kernel()?,
         })
     }
 
@@ -1763,6 +1825,10 @@ impl TrainingParamsBuilder {
         process_type: ProcessType => params.process_type);
     setter!(/// Set how leaf values are computed (`leaf_estimation_method`).
         leaf_estimation: LeafEstimation => params.leaf_estimation);
+    setter!(/// Set the training kernel for quantile regression.
+        quantile_kernel: QuantileKernel => params.quantile_kernel);
+    setter!(/// Enforce ordered raw quantiles on training rows.
+        quantile_non_crossing: bool => params.quantile_non_crossing);
     setter!(/// Set LightGBM's path smoothing strength (`path_smooth`, `0` = off).
         path_smooth: f64 => params.path_smooth);
     setter!(/// Set the new-feature reuse penalty `ι` (`toad_penalty_feature`).

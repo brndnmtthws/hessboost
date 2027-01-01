@@ -407,6 +407,13 @@ trapezoidal grid weights and averages by row weight. It requires at least
 two thresholds. It can drive early stopping, but is a finite-grid score,
 not full CRPS: compare every model on the same thresholds and weights.
 
+`reg:quantileerror` accepts `quantile_kernel="logistic"` (default),
+`"uniform"` or `"epanechnikov"`. With multiple quantiles, `gbtree`,
+`multi_strategy="multi_output_tree"` and one Newton tree per round,
+`quantile_non_crossing=True` prevents crossed raw margins on training rows.
+It can widen the upper tail. Unseen rows still use the usual prediction-time
+sort. To measure crossings, inspect `output_margin=True` before sorting.
+
 ### Distributional boosting
 
 A `dist:*` objective fits a predictive distribution per row instead of a

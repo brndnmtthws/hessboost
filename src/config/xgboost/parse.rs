@@ -87,6 +87,8 @@ impl Flat {
             bagging_by_query: _,
             multi_strategy,
             leaf_estimation_method,
+            quantile_kernel,
+            quantile_non_crossing,
             process_type: _,
             refresh_leaf: _,
             extra_trees: _,
@@ -156,6 +158,8 @@ impl Flat {
             multi_strategy: multi_strategy.unwrap_or(d.multi_strategy),
             process_type: modes.process_type,
             leaf_estimation: leaf_estimation_method.unwrap_or(d.leaf_estimation),
+            quantile_kernel: quantile_kernel.unwrap_or_default(),
+            quantile_non_crossing: quantile_non_crossing.unwrap_or_default(),
             extra_trees: modes.extra_trees,
             path_smooth: path_smooth.unwrap_or(d.path_smooth),
             linear_tree: modes.linear_tree,
@@ -201,6 +205,16 @@ impl Flat {
         let name = self.objective.as_deref().unwrap_or("reg:squarederror");
         let objective = Objective::from_parts(name, &parts)
             .ok_or_else(|| HessboostError::unknown("objective", name))??;
+        if !matches!(objective, Objective::Quantile(_)) {
+            for key in ["quantile_kernel", "quantile_non_crossing"] {
+                if self.is_set(key) {
+                    return Err(HessboostError::invalid_param(
+                        key,
+                        "requires reg:quantileerror",
+                    ));
+                }
+            }
+        }
         let metric_names = self.eval_metric.as_deref().unwrap_or_default();
         for param in OBJECTIVE_PARAMS {
             let read = (param.read_by)(&objective)

@@ -142,6 +142,10 @@
 //!   can set every leaf to its rows' exact residual quantile instead of the
 //!   surrogate's Newton step
 //!   ([`LeafEstimation::Exact`](config::LeafEstimation::Exact)).
+//!   Quantile training can use a compact smoothing kernel
+//!   ([`QuantileKernel`](config::QuantileKernel)) or constrain vector leaves
+//!   to keep raw quantiles ordered on the training rows
+//!   ([`quantile_non_crossing`](config::TrainingParams::quantile_non_crossing)).
 //! - **Multi-output:** label matrices
 //!   ([`DMatrix::with_label_matrix`](data::DMatrix::with_label_matrix)), one
 //!   tree per output or vector-leaf trees

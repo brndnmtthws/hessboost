@@ -549,6 +549,9 @@ request, not the docs.
   once by the product for nested averages, which `average` rounded per
   division, so those may differ in the last bit), skipping the division at
   1 so other models refresh bit for bit as XGBoost.
+- **Adaptive ensembles:** `model::adaptive` weights scalar predictions,
+  with one loss tracker per half-life. Feedback uses the issued values
+  once, in label arrival order. Each booster uses `Iterations::Best`.
 - **Prediction iterations:** every `BoostedModel` prediction method takes
   `iterations: impl Into<model::Iterations>`: `Iterations::Best` (through
   `best_iteration`, else all) or any Rust range of iterations (`..` is

@@ -115,6 +115,8 @@ impl TrainingParams {
             multi_strategy,
             process_type,
             leaf_estimation,
+            quantile_kernel,
+            quantile_non_crossing,
             extra_trees,
             path_smooth,
             linear_tree,
@@ -250,6 +252,12 @@ impl TrainingParams {
         }
         set("multi_strategy", json(multi_strategy));
         set("leaf_estimation_method", json(leaf_estimation));
+        if *quantile_kernel != crate::config::QuantileKernel::Logistic {
+            set("quantile_kernel", json(quantile_kernel));
+        }
+        if *quantile_non_crossing {
+            set("quantile_non_crossing", json(true));
+        }
         match process_type {
             ProcessType::Default => set("process_type", json("default")),
             ProcessType::Update(refresh) => {
@@ -334,6 +342,8 @@ impl TrainingParams {
             multi_strategy,
             process_type,
             leaf_estimation,
+            quantile_kernel,
+            quantile_non_crossing,
             extra_trees,
             path_smooth,
             linear_tree,
@@ -362,6 +372,11 @@ impl TrainingParams {
         differs("base_score", *base_score == other.base_score);
         differs("eval_metric", *eval_metric == other.eval_metric);
         differs("eta", *eta == other.eta);
+        differs("quantile_kernel", *quantile_kernel == other.quantile_kernel);
+        differs(
+            "quantile_non_crossing",
+            *quantile_non_crossing == other.quantile_non_crossing,
+        );
         differs("gamma", *gamma == other.gamma);
         differs("max_depth", *max_depth == other.max_depth);
         differs("max_leaves", *max_leaves == other.max_leaves);

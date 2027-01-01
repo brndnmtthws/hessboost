@@ -412,6 +412,13 @@ positive). To change training separately, `reg:exceedance` takes
 `exceedance_weight`, one positive multiplier per threshold on both the
 gradient and Hessian. Supply these training weights again on continuation.
 
+`reg:quantileerror` accepts `quantile_kernel="logistic"` (default),
+`"uniform"` or `"epanechnikov"`. With multiple quantiles, `gbtree`,
+`multi_strategy="multi_output_tree"` and one Newton tree per round,
+`quantile_non_crossing=True` prevents crossed raw margins on training rows.
+It can widen the upper tail. Unseen rows still use the usual prediction-time
+sort. To measure crossings, inspect `output_margin=True` before sorting.
+
 ### Distributional boosting
 
 A `dist:*` objective fits a predictive distribution per row instead of a

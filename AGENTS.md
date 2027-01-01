@@ -667,6 +667,11 @@ request, not the docs.
   refused there automatically. A binned matrix's values are never read:
   its `Storage::Bins` panics (`no_values`) if a path that reads them is
   ever let through, so a new value-reading option must be refused there.
+- **Quantile training:** `quantile_kernel` changes smoothing only.
+  `quantile_non_crossing` adjusts shared leaf updates before caching them,
+  covering all training rows (re-route on sampling or partial cuts).
+  Unseen rows still need the prediction transform. Neither setting changes
+  storage or inference.
 - **One objective:** `TrainingParams::objective` is the only source of
   the trained loss (`TrainingParams::loss`); a custom loss is
   `Objective::Custom`, so every property (base-score domain, default

@@ -1396,6 +1396,7 @@ fn rebuild_objective(
             shared_tree_seed: None,
             // Keys training draws only (XE-NDCG); predictions never read it.
             seed: 0,
+            quantile_kernel: crate::config::QuantileKernel::Logistic,
         })
     })
 }

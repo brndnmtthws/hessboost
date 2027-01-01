@@ -246,6 +246,18 @@ fn train_trees<'a>(
     // uses, extended by every tree the loop grows. `None` on the default path.
     let reuse = ReuseSet::from_params(params, dtrain.n_cols(), model.trees());
     let margins = MarginCaches::new(&model, dtrain, run.evals);
+    if params.quantile_non_crossing && !multi_output::ordered(&margins.train, n_out) {
+        if dtrain.base_margin().is_some() {
+            return Err(HessboostError::invalid_data(
+                "base_margin",
+                "initial quantile margins must be finite and ordered",
+            ));
+        }
+        return Err(HessboostError::incompatible_model(
+            "quantiles",
+            "initial quantile margins must be finite and ordered",
+        ));
+    }
     report.watch(run.eval_plan()?, run.early_stopping_rounds, start_iteration);
     let mut state = RoundState {
         model,

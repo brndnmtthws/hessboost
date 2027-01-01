@@ -406,6 +406,11 @@ For threshold ladders, `eval_metric="exceedance-brier"` uses positive
 trapezoidal grid weights and averages by row weight. It requires at least
 two thresholds. It can drive early stopping, but is a finite-grid score,
 not full CRPS: compare every model on the same thresholds and weights.
+`eval_metric="exceedance-twcrps"` multiplies the grid weights by
+`exceedance_score_weight`, a list of nonnegative numbers (at least one
+positive). To change training separately, `reg:exceedance` takes
+`exceedance_weight`, one positive multiplier per threshold on both the
+gradient and Hessian. Supply these training weights again on continuation.
 
 ### Distributional boosting
 

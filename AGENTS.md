@@ -354,6 +354,10 @@ request, not the docs.
   threshold-weighted Brier terms before averaging by row weights only.
   This finite-grid score includes endpoints but not tails; it is not full
   CRPS. No existing objective or metric default changes.
+  `exceedance-twcrps` multiplies the same quadrature by a validated
+  `exceedance_score_weight` vector. `exceedance_weight` is training-only,
+  scaling both gradient components. `metric::tail` computes calibration
+  in the large and upper conditional means capped at the last threshold.
 - **Determinism:** same params, data, and seed give the same predictions
   at any thread count. Every grow policy grows the same tree serially and
   in parallel; parallel reductions keep a fixed order. CPU `f64`

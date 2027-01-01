@@ -129,6 +129,8 @@ flat_params! {
     quantile_alpha: Vec<f64>,
     expectile_alpha: Vec<f64>,
     exceedance_threshold: Vec<f64>,
+    exceedance_weight: Vec<f32>,
+    exceedance_score_weight: Vec<f64>,
     aft_loss_distribution: AftDistribution,
     aft_loss_distribution_scale: f64,
     dist_gradient: DistGradient,

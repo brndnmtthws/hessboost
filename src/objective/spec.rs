@@ -205,7 +205,9 @@ pub(crate) enum LeafQuantiles<'a> {
 /// the data, the resolved `max_delta_step`, and, for vector-leaf trees, the
 /// seed of a random `dist:*` split direction.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct LossContext {
+pub(crate) struct LossContext<'a> {
+    /// Optional per-output loss multipliers for distribution regression.
+    pub(crate) exceedance_weight: Option<&'a [f32]>,
     /// Label columns per row.
     pub(crate) n_targets: usize,
     /// The `max_delta_step` in effect (Poisson's Hessian stabilizer).
@@ -660,7 +662,7 @@ impl Objective {
     /// # Errors
     ///
     /// Several label columns for an objective that fits one per row.
-    pub(crate) fn build_loss(&self, context: &LossContext) -> Result<Arc<dyn Loss>> {
+    pub(crate) fn build_loss(&self, context: &LossContext<'_>) -> Result<Arc<dyn Loss>> {
         let n_targets = context.n_targets;
         let single: Box<dyn Loss> = match self {
             Objective::Custom(loss) => return Ok(Arc::clone(loss)),
@@ -670,7 +672,9 @@ impl Objective {
             Objective::PseudoHuber(huber) => Box::new(PseudoHuberLoss::new(*huber)),
             Objective::Quantile(q) => Box::new(Quantile::from_levels(q.clone())),
             Objective::Expectile(e) => Box::new(Expectile::from_levels(e.clone())),
-            Objective::Exceedance(t) => Box::new(Exceedance::new(t.clone())),
+            Objective::Exceedance(t) => {
+                Box::new(Exceedance::new(t.clone()).weighted(context.exceedance_weight))
+            }
             Objective::RegLogistic(r) => {
                 Box::new(LogisticLoss::regression(r.scale_pos_weight() as f32))
             }

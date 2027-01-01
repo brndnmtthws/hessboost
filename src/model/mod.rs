@@ -1382,6 +1382,7 @@ fn rebuild_objective(
     objective.built_in().map(|objective| {
         objective.build_loss(&LossContext {
             n_targets,
+            exceedance_weight: None,
             max_delta_step,
             shared_tree_seed: None,
             // Keys training draws only (XE-NDCG); predictions never read it.

@@ -201,6 +201,7 @@ impl Metric for ExceedanceLogLoss {
 /// tails; this is neither exact finite-interval integration nor full CRPS.
 #[derive(Debug, Clone)]
 pub(crate) struct ExceedanceBrier {
+    name: &'static str,
     thresholds: Thresholds,
     quadrature: Vec<f64>,
 }
@@ -236,15 +237,35 @@ impl ExceedanceBrier {
             quadrature.push(weight);
         }
         Ok(Self {
+            name: "exceedance-brier",
             thresholds,
             quadrature,
         })
+    }
+
+    pub(super) fn weighted(mut self, weights: &[f64]) -> Result<Self> {
+        let key = "exceedance_score_weight";
+        crate::check::ensure(
+            key,
+            self.quadrature.len() == weights.len(),
+            "expected one weight per threshold",
+        )?;
+        let mut sum = 0.;
+        for (q, &w) in self.quadrature.iter_mut().zip(weights) {
+            crate::check::non_negative(key, w)?;
+            *q *= w;
+            crate::check::ensure(key, w == 0. || *q > 0., "weighted quadrature underflow")?;
+            sum += *q;
+        }
+        crate::check::positive(key, sum)?;
+        self.name = "exceedance-twcrps";
+        Ok(self)
     }
 }
 
 impl Metric for ExceedanceBrier {
     fn name(&self) -> &'static str {
-        "exceedance-brier"
+        self.name
     }
 
     fn eval(&self, preds: &[f32], labels: &[f32], weights: Option<&[f32]>) -> f64 {

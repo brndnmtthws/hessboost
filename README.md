@@ -164,7 +164,8 @@ See [`python/README.md`](python/README.md).
   and `exact`, `hist`, and `approx` tree methods with native missing-value and categorical support.
 - **Objectives & metrics:** Regression (squared, log, Huber, quantile, expectile),
   exceedance probabilities over a threshold ladder (`reg:exceedance`, non-crossing `P(y ≥ k)`),
-  with log-loss and finite-grid threshold-weighted Brier scoring (`exceedance-brier`),
+  with per-threshold loss weights, log-loss, finite-grid Brier and tail-weighted CRPS
+  (`exceedance-brier`, `exceedance-twcrps`), [calibration and capped expected shortfall](https://docs.rs/hessboost/latest/hessboost/metric/tail/),
   binary/multiclass classification, ranking (LambdaMART, XE-NDCG), count, and survival (Cox, AFT),
   plus typed objective and metric APIs and custom loss hooks. Quantile and absolute-error models can
   set each leaf to the exact residual quantile of its rows (`leaf_estimation_method = exact`).

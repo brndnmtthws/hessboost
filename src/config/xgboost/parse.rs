@@ -57,6 +57,8 @@ impl Flat {
             quantile_alpha: _,
             expectile_alpha: _,
             exceedance_threshold: _,
+            exceedance_weight,
+            exceedance_score_weight: _,
             aft_loss_distribution: _,
             aft_loss_distribution_scale: _,
             dist_gradient: _,
@@ -125,6 +127,7 @@ impl Flat {
             seed: seed.unwrap_or(d.seed),
             device: device.unwrap_or(d.device),
             objective,
+            exceedance_weight,
             base_score: base_score.unwrap_or(d.base_score),
             eval_metric,
             eta: eta.unwrap_or(d.eta),
@@ -202,6 +205,14 @@ impl Flat {
         let objective = Objective::from_parts(name, &parts)
             .ok_or_else(|| HessboostError::unknown("objective", name))??;
         let metric_names = self.eval_metric.as_deref().unwrap_or_default();
+        if self.exceedance_score_weight.is_some()
+            && !metric_names.iter().any(|m| m == "exceedance-twcrps")
+        {
+            return Err(HessboostError::invalid_param(
+                "exceedance_score_weight",
+                "requires exceedance-twcrps",
+            ));
+        }
         for param in OBJECTIVE_PARAMS {
             let read = (param.read_by)(&objective)
                 || metric_names
@@ -223,6 +234,7 @@ impl Flat {
             quantile_alpha: &parts.quantile_alpha,
             expectile_alpha: &parts.expectile_alpha,
             exceedance_threshold: &parts.exceedance_threshold,
+            exceedance_score_weight: self.exceedance_score_weight.as_deref().unwrap_or_default(),
             aft_loss_distribution: parts.aft_loss_distribution,
             aft_loss_distribution_scale: parts.aft_loss_distribution_scale,
             distribution: objective.dist_family(),

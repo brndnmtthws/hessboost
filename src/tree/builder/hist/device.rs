@@ -577,7 +577,9 @@ impl HistTreeBuilder<'_> {
             .map(|(node, features)| ScanRequest {
                 slot: node.slot,
                 total: node.ctx.stats,
-                root_gain: self.node_scorer(node.ctx).root_gain,
+                root_gain: self.node_scorer(node.ctx).root_gain.value(),
+                constrained: self.config.cons.is_active(),
+                max_cat_to_onehot: self.config.params.max_cat_to_onehot,
                 lower: node.ctx.bounds.lower as f32,
                 upper: node.ctx.bounds.upper as f32,
                 features,
@@ -611,7 +613,8 @@ impl HistTreeBuilder<'_> {
             }
             scan => resident_best(scan, on.ghist.cuts(), node.ctx.stats, |feature| {
                 self.scorer(self.node_scorer(node.ctx), feature)
-            }),
+            })
+            .map(|best| self.threshold(best, node.ctx)),
         }
     }
 }
@@ -788,8 +791,13 @@ mod tests {
             let total = backend.root_total(Some(&gradients), &rows, &seg).unwrap();
             let mut hist = zeroed(index.total_bins());
             CpuBackend.build(&index, &rows, &gradients, &mut hist);
-            for direction in [Monotone::None, Monotone::Increasing, Monotone::Decreasing] {
+            let directions = [Monotone::None, Monotone::Increasing, Monotone::Decreasing];
+            for (direction, threshold) in directions
+                .into_iter()
+                .flat_map(|dir| [4, u32::MAX].map(|limit| (dir, limit)))
+            {
                 let params = TrainingParams::builder()
+                    .max_cat_to_onehot(threshold)
                     .min_child_weight(0.0)
                     .alpha(0.1)
                     .lambda(0.75)
@@ -806,7 +814,9 @@ mod tests {
                     let request = ScanRequest {
                         slot: 0,
                         total,
-                        root_gain: builder.node_scorer(ctx).root_gain,
+                        root_gain: builder.node_scorer(ctx).root_gain.value(),
+                        constrained: builder.config.cons.is_active(),
+                        max_cat_to_onehot: params.max_cat_to_onehot,
                         lower: ctx.bounds.lower as f32,
                         upper: ctx.bounds.upper as f32,
                         features: &scanned,
@@ -832,14 +842,14 @@ mod tests {
                     })
                     .unwrap();
                     let expected = builder.evaluate(&index, &hist, &features, None, ctx, None);
-                    assert_split_bits(&actual, &expected);
+                    assert_split_bits(&builder.threshold(actual, ctx), &expected);
                 }
             }
             let counts = backend.scan_diagnostics();
-            assert_eq!(counts.device_nodes, 12);
+            assert_eq!(counts.device_nodes, 24);
             assert!(counts.categorical_features > 0);
             assert!(counts.numeric_features > 0);
-            assert!(counts.winner_readback_bytes <= 12 * 312);
+            assert!(counts.winner_readback_bytes <= 24 * 312);
             assert_eq!(counts.numeric_score_replays, 0);
             assert_eq!(counts.categorical_order_replays, 0);
             assert_eq!(counts.categorical_score_replays, 0);
@@ -925,6 +935,7 @@ mod tests {
             for policy in [GrowPolicy::DepthWise, GrowPolicy::LossGuide] {
                 let params = TrainingParams::builder()
                     .grow_policy(policy)
+                    .max_cat_to_onehot(4)
                     .max_depth(5)
                     .max_leaves(13)
                     .min_child_weight(0.0)
@@ -970,6 +981,7 @@ mod tests {
             .build_resident(&index, Some(&gradients), &[(&seg, 0)], &[])
             .unwrap();
         let params = TrainingParams::builder()
+            .max_cat_to_onehot(4)
             .min_child_weight(0.0)
             .build()
             .unwrap();
@@ -989,7 +1001,9 @@ mod tests {
         let request = ScanRequest {
             slot: 0,
             total,
-            root_gain: builder.node_scorer(ctx).root_gain,
+            root_gain: builder.node_scorer(ctx).root_gain.value(),
+            constrained: false,
+            max_cat_to_onehot: params.max_cat_to_onehot,
             lower: f32::NEG_INFINITY,
             upper: f32::INFINITY,
             features: &[(0, 0)],
@@ -1020,7 +1034,7 @@ mod tests {
             (1, ScanFallback::NumericScore),
         ] {
             let nan_request = ScanRequest {
-                root_gain: f32::NAN,
+                root_gain: f64::NAN,
                 features: &[(feature, 0)],
                 ..request
             };

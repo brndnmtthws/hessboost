@@ -514,18 +514,21 @@ fn sampling_is_seeded_and_matches_the_moments() {
 }
 
 #[test]
-fn poisson_matches_count_poisson_without_max_delta_step() {
+fn poisson_shares_count_gradient_but_uses_fisher_curvature() {
     let preds = [0.3f32, -1.0, 2.5, 0.0];
     let labels = [2.0f32, 0.0, 14.0, 1.0];
     let weights = [1.0f32, 0.5, 2.0, 1.5];
     let dist = DistLoss::new(DistFamily::Poisson, DistGradient::Fisher);
-    let count = crate::objective::Poisson::new(0.0);
+    let count = crate::objective::Poisson;
     for w in [None, Some(weights.as_slice())] {
         let a = gradient_pairs(&dist, &preds, &labels, w);
         let b = gradient_pairs(&count, &preds, &labels, w);
-        for (x, y) in a.iter().zip(&b) {
+        for (i, (x, y)) in a.iter().zip(&b).enumerate() {
             assert!(close(f64::from(x.grad), f64::from(y.grad), 1e-6, 1e-7));
-            assert!(close(f64::from(x.hess), f64::from(y.hess), 1e-6, 1e-7));
+            let mu = preds[i].exp();
+            let weight = w.map_or(1.0, |w| w[i]);
+            assert!(close(f64::from(x.hess), f64::from(mu * weight), 1e-6, 1e-7));
+            assert_eq!(y.hess, (2.0 * mu + labels[i]) * weight / 3.0);
         }
     }
 }

@@ -148,7 +148,7 @@ impl Loss for Exceedance {
         self.logistic.probs_to_margins(scores);
     }
 
-    /// A probability in `(0, 1)`, as for `binary:logistic`.
+    /// A probability in `[0, 1]`, as for `binary:logistic`.
     fn validate_base_score(&self, base_score: f64) -> Result<()> {
         self.logistic.validate_base_score(base_score)
     }
@@ -328,7 +328,6 @@ mod tests {
         let context = |n_targets| LossContext {
             n_targets,
             exceedance_weight: None,
-            max_delta_step: 0.0,
             shared_tree_seed: None,
             seed: 0,
             quantile_kernel: crate::config::QuantileKernel::Logistic,

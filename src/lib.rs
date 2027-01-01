@@ -140,8 +140,9 @@
 //!   `survival:aft` on censored bounds), plus custom losses
 //!   ([`Objective::Custom`](objective::Objective::Custom), e.g. a
 //!   [`CustomLoss`](objective::CustomLoss)). The quantile and absolute losses
-//!   can set every leaf to its rows' exact residual quantile instead of the
-//!   surrogate's Newton step
+//!   initialize at empirical quantiles, including the lower median for
+//!   absolute error. Both can set every leaf to its rows' exact residual
+//!   quantile instead of the surrogate's Newton step
 //!   ([`LeafEstimation::Exact`](config::LeafEstimation::Exact)).
 //!   Quantile training can use a compact smoothing kernel
 //!   ([`QuantileKernel`](config::QuantileKernel)) or constrain vector leaves
@@ -153,7 +154,7 @@
 //!   ([`MultiStrategy::MultiOutputTree`](config::MultiStrategy::MultiOutputTree)).
 //! - **Metrics** ([`EvalMetric`](metric::EvalMetric), each with its own
 //!   parameters): rmse, rmsle, mae, mape, mphe, logloss, error, auc, aucpr,
-//!   mlogloss, merror, poisson/gamma/tweedie-nloglik, ndcg, map, pre,
+//!   mlogloss, merror, poisson/gamma/tweedie-nloglik, gamma-deviance, ndcg, map, pre,
 //!   quantile, expectile, exceedance-logloss, exceedance-brier, exceedance-twcrps
 //!   ([`metric::tail`] also reports calibration and capped conditional means), cox/aft-nloglik,
 //!   interval-regression-accuracy, plus
@@ -318,16 +319,22 @@
 //! ## Compatibility notes
 //!
 //! While hessboost is a standalone library, it offers extensive compatibility with
-//! XGBoost configurations and models:
+//! XGBoost 3.5.0 configurations and models:
 //! [`TrainingParams::from_xgboost`](config::TrainingParams::from_xgboost)
 //! reads XGBoost `params` dictionaries (keys, aliases, and value spellings), and
 //! unsupported settings are refused. Deterministic configurations reproduce XGBoost
 //! predictions within `1e-4` (quantile cuts bit for bit), and imported XGBoost models
 //! predict and explain identically. RNG-driven options (subsampling,
 //! forests, DART) match in quality only — the random streams differ.
+//! Categorical features use one-hot splits by default; set
+//! [`max_cat_to_onehot`](config::TrainingParams::max_cat_to_onehot) to `4`
+//! for the former partition threshold. XGBoost 3.5 uses `scale_pos_weight`
+//! only for logistic objectives. hessboost retains positive-label weighting
+//! for squared error and Gamma as an extension.
 //! ### Not implemented
 //!
 //! - Distributed and external-memory training.
+//! - `reg:normal`, `reg:squaredlog1perror`, and `multi_projection_ratio`.
 //! - Serialization or out-of-order feedback for scalar/linear online score
 //!   calibration, or general delayed/conditional coverage guarantees.
 //! - Serialization of an [`OnlineModel`](training::online::OnlineModel)'s
@@ -340,11 +347,10 @@
 //!   `lambdarank_pair_method = topk` (no `lambdarank_unbiased` or
 //!   `ndcg_exp_gain`); DART has no `sample_type` or `normalize_type` (it
 //!   samples uniformly and normalizes by `tree`); categorical splits use
-//!   XGBoost's defaults
-//!   `max_cat_to_onehot = 4` and `max_cat_threshold = 64`; and, writing no
+//!   XGBoost's default `max_cat_threshold = 64`; and, writing no
 //!   log output, hessboost takes `verbosity = 0` only.
-//! - The metrics `gamma-deviance`, `error@t` (XGBoost's classification
-//!   threshold suffix), and the `-` variants of the ranking metrics
+//! - The metric `error@t` (XGBoost's classification threshold suffix)
+//!   and the `-` variants of the ranking metrics
 //!   (`ndcg-`, `ndcg@k-`, `map-`, `map@k-`); these names are refused.
 //! - XGBoost import and export of gblinear models.
 //! - gblinear on categorical features: refused, as XGBoost refuses it
@@ -384,8 +390,7 @@ pub mod tree;
 /// `kRtEps` in double precision (the `f64` literal, not [`K_RT_EPS_F32`]
 /// widened).
 pub(crate) const K_RT_EPS: f64 = 1e-6;
-/// XGBoost's `kRtEps` (`1e-6f`): the minimum gain improvement a split must
-/// beat, and the floor of sampling weights and near-zero sums.
+/// XGBoost's `kRtEps` (`1e-6f`): the floor of sampling weights and near-zero sums.
 pub(crate) const K_RT_EPS_F32: f32 = 1e-6;
 /// The train-and-predict workflow in one import: `use hessboost::prelude::*;`.
 ///

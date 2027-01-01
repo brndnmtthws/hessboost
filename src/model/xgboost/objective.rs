@@ -19,9 +19,8 @@ use std::sync::Arc;
 pub(super) fn build_objective(
     objective: &ModelObjective,
     n_targets: usize,
-    max_delta_step: f64,
 ) -> Result<Option<Arc<dyn Loss>>> {
-    match crate::model::rebuild_objective(objective, max_delta_step, n_targets) {
+    match crate::model::rebuild_objective(objective, n_targets) {
         None => Ok(None),
         Some(Ok(loss)) => Ok(Some(loss)),
         Some(Err(error)) if n_targets > 1 => Err(HessboostError::model_format(format!(
@@ -34,18 +33,34 @@ pub(super) fn build_objective(
     }
 }
 
+/// Objectives for which XGBoost 3.5 floors `base_score` before taking logs.
+fn floors_intercept(objective: &dyn Loss) -> bool {
+    matches!(
+        objective.name(),
+        "count:poisson" | "reg:tweedie" | "survival:cox"
+    )
+}
+
 /// Render the per-output margin intercepts as XGBoost 3.x's `base_score`
 /// vector string, `"[v0,v1,...]"`, in the space XGBoost stores it in: the
 /// whole row mapped through [`Loss::margins_to_probs`], the inverse of
 /// the objective's `ProbToMargin`. Multiclass (softmax) values pass through
 /// unchanged, since XGBoost's softmax `ProbToMargin` is the identity while
 /// its transform normalizes across classes.
-pub(super) fn format_base_score(margins: &[f32], objective: &dyn Loss) -> String {
+pub(super) fn format_base_score(margins: &[f32], objective: &dyn Loss) -> Result<String> {
+    // Compare in margin space: exp(ln(1e-6)) can round below the floor.
+    if floors_intercept(objective) && margins.iter().any(|&m| m < crate::K_RT_EPS_F32.ln()) {
+        return Err(HessboostError::model_format(format!(
+            "XGBoost 3.5 would raise the `{}` base_score to 1e-6 and change predictions; \
+             save the model in the native binary or JSON format",
+            objective.name()
+        )));
+    }
     let mut stored = margins.to_vec();
     if !matches!(objective.name(), "multi:softmax" | "multi:softprob") {
         objective.margins_to_probs(&mut stored);
     }
-    format_float_vector(stored)
+    Ok(format_float_vector(stored))
 }
 
 /// Most outputs a single `base_score` entry is broadcast to. A document's
@@ -65,6 +80,7 @@ pub(super) fn parse_base_score(
     stored: &str,
     objective: Option<&dyn Loss>,
     n_outputs: usize,
+    legacy: bool,
 ) -> Result<Vec<f32>> {
     let invalid = || HessboostError::model_format(format!("invalid `base_score` `{stored}`"));
     let inner = stored
@@ -74,7 +90,7 @@ pub(super) fn parse_base_score(
         .ok_or_else(invalid)?;
     let values = inner
         .split(',')
-        .map(|v| v.trim().parse::<f32>().ok())
+        .map(|v| v.trim().parse::<f32>().ok().filter(|s| s.is_finite()))
         .collect::<Option<Vec<f32>>>()
         .ok_or_else(invalid)?;
     let mut values = match values.len() {
@@ -93,7 +109,11 @@ pub(super) fn parse_base_score(
         }
     };
     if let Some(obj) = objective {
-        obj.probs_to_margins(&mut values);
+        if legacy && floors_intercept(obj) {
+            crate::objective::log_link(&mut values);
+        } else {
+            obj.probs_to_margins(&mut values);
+        }
     }
     Ok(values)
 }
@@ -102,8 +122,7 @@ pub(super) fn parse_base_score(
 // Objective parameter blocks
 // ---------------------------------------------------------------------------
 
-/// `(block, key)` under `learner.objective` where XGBoost 3.4.1 keeps each
-/// retained parameter (`SaveConfig` of the objective owning it).
+/// `(block, key)` under `learner.objective`, including legacy blocks.
 pub(super) const SCALE_POS_WEIGHT: (&str, &str) = ("reg_loss_param", "scale_pos_weight");
 pub(super) const MAX_DELTA_STEP: (&str, &str) = ("poisson_regression_param", "max_delta_step");
 pub(super) const TWEEDIE_VARIANCE_POWER: (&str, &str) =
@@ -151,16 +170,9 @@ pub(super) fn parse_param_array(text: &str) -> Option<Vec<f64>> {
     }
 }
 
-/// Build the `objective` sub-document with the parameter block XGBoost 3.4.1
-/// writes for each objective (its `SaveConfig`), so upstream XGBoost accepts
-/// the file. The objective's parameters (and Poisson's `max_delta_step`) are
-/// written as XGBoost's stringified numbers; LambdaRank parameters hessboost
-/// does not have are written at XGBoost's defaults, and the alpha lists as
-/// XGBoost's array strings. Every `RegLossObj` objective (`reg:squarederror`,
-/// `reg:gamma`, and the logistic ones) writes its `scale_pos_weight` in
-/// `reg_loss_param`. Objectives without parameters (`reg:squaredlogerror`,
-/// `binary:hinge`, `reg:absoluteerror`, `survival:cox`) write their name
-/// only.
+/// XGBoost 3.5's `SaveConfig` blocks with stringified parameters. Retain
+/// pre-3.5 Poisson bounds and regression positive weights only when set
+/// so a hessboost round trip can recover those settings.
 pub(super) fn objective_to_json(objective: &Objective, max_delta_step: f64) -> Value {
     let mut out = Map::with_capacity(2);
     out.insert(
@@ -198,11 +210,15 @@ pub(super) fn objective_to_json(objective: &Objective, max_delta_step: f64) -> V
         Objective::Softmax(c) | Objective::Softprob(c) => {
             (SOFTMAX_NUM_CLASS, c.num_class().to_string())
         }
+        Objective::Poisson if max_delta_step == 0.0 => return Value::Object(out),
         Objective::Poisson => (MAX_DELTA_STEP, max_delta_step.to_string()),
         Objective::Tweedie(t) => (TWEEDIE_VARIANCE_POWER, t.variance_power().to_string()),
         Objective::PseudoHuber(h) => (HUBER_SLOPE, h.slope().to_string()),
         Objective::RankPairwise(r) | Objective::RankNdcg(r) | Objective::RankMap(r) => {
             (LAMBDARANK_NUM_PAIR, r.num_pair_per_sample().to_string())
+        }
+        Objective::SquaredError(r) | Objective::Gamma(r) if r.scale_pos_weight() == 1.0 => {
+            return Value::Object(out);
         }
         Objective::SquaredError(r)
         | Objective::RegLogistic(r)
@@ -231,15 +247,17 @@ pub(super) fn objective_to_json(objective: &Objective, max_delta_step: f64) -> V
 }
 
 /// Read the objective's parameter block (the inverse of [`objective_to_json`])
-/// back into the stored parameter record. Missing blocks or fields keep XGBoost's
-/// defaults for `objective` (e.g. `max_delta_step = 0.7` for `count:poisson`);
-/// a present value that does not parse (or a block that is not an object) is
-/// a format error, never a silent default.
+/// back into the stored parameter record. Missing blocks or fields keep
+/// the file version's defaults. A malformed value or block is a format error.
 pub(super) fn objective_params_from_json(
     objective: &str,
     obj: Option<&Value>,
+    legacy: bool,
 ) -> Result<StoredObjectiveParams> {
     let mut params = StoredObjectiveParams::defaults_for(objective);
+    if !legacy {
+        params.max_delta_step = 0.0;
+    }
     let Some(obj) = obj else {
         return Ok(params);
     };

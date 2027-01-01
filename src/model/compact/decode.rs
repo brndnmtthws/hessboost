@@ -85,13 +85,7 @@ fn read_header(r: &mut BitReader, meta: &Meta) -> Result<Header> {
     if meta.num_class >= 2 && n_outputs != meta.num_class {
         return Err(format_error("output count does not match num_class"));
     }
-    check_objective_width(
-        &meta.objective,
-        meta.max_delta_step,
-        meta.num_class,
-        meta.n_targets,
-        n_outputs,
-    )?;
+    check_objective_width(&meta.objective, meta.num_class, meta.n_targets, n_outputs)?;
     let base_score = r.read_finite_f32s(n_outputs, "base score")?;
     let n_trees = r.read_usize(32)?;
     let per_iteration = n_outputs

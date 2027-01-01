@@ -27,10 +27,8 @@ const MIN_SURROGATE_RATIO: f32 = 3.0e-4;
 /// `f32`. A non-positive scale (e.g. zero total weight) or a zero row weight
 /// gives an exactly zero pair.
 ///
-/// The intercept of output `j` is the label's `alpha[j]` quantile: linear
-/// interpolation on the `(n + 1)α` grid without weights, a step quantile of
-/// the weighted CDF with weights (XGBoost `common::Quantile` /
-/// `WeightedQuantile`). Predictions sort each row's outputs ascending, so
+/// The intercept of output `j` is the label's `alpha[j]` step quantile
+/// (XGBoost `RadixSelect`). Predictions sort each row's outputs ascending, so
 /// reported quantiles never cross; there is no link function.
 #[derive(Debug, Clone)]
 pub(crate) struct Quantile {
@@ -150,10 +148,47 @@ where
     cumulative().find(reached).map_or(last, |(value, _)| value)
 }
 
-/// [`weighted_step_quantile`] of `labels` weighted by `weights`, in the
-/// ascending `order` of [`stable_order`](crate::data::sort::stable_order).
-fn weighted_quantile(alpha: f32, labels: &[f32], weights: &[f32], order: &[usize]) -> f32 {
-    weighted_step_quantile(alpha, order.iter().map(|&row| (labels[row], weights[row])))
+/// XGBoost 3.5's intercepts: the first positive-mass value reaching each
+/// rank, with the extreme positive-mass values at the endpoints. Share one
+/// sorted column and `f64` cumulative weights across all requested levels.
+/// Exact leaf refits retain their separate interpolation and weight rules.
+pub(super) fn intercepts(labels: &[f32], weights: Option<&[f32]>, levels: &[f32]) -> Vec<f32> {
+    let order = crate::data::sort::stable_order(labels);
+    if order.is_empty() {
+        return vec![0.0; levels.len()];
+    }
+    let Some(weights) = weights else {
+        return levels
+            .iter()
+            .map(|&a| {
+                let rank = (f64::from(a) * order.len() as f64).ceil() as usize;
+                labels[order[rank.saturating_sub(1)]]
+            })
+            .collect();
+    };
+    let mut total = 0.0;
+    let mut cdf = Vec::with_capacity(order.len());
+    for i in order {
+        let weight = weights[i];
+        if weight > 0.0 {
+            total += f64::from(weight);
+            cdf.push((total, labels[i]));
+        }
+    }
+    let Some(&(_, last)) = cdf.last() else {
+        return vec![0.0; levels.len()];
+    };
+    levels
+        .iter()
+        .map(|&a| {
+            if a == 1.0 {
+                return last;
+            }
+            let rank = f64::from(a) * total;
+            let pos = cdf.partition_point(|&(sum, _)| sum < rank);
+            cdf[pos].1
+        })
+        .collect()
 }
 
 impl Loss for Quantile {
@@ -226,22 +261,7 @@ impl Loss for Quantile {
     }
 
     fn base_margins_info(&self, info: &crate::data::MetaInfo) -> Vec<f32> {
-        let (labels, weights) = (info.label_values(), info.weights);
-        let order = crate::data::sort::stable_order(labels);
-        match weights {
-            None => {
-                let sorted: Vec<f32> = order.iter().map(|&i| labels[i]).collect();
-                self.alpha
-                    .iter()
-                    .map(|&a| interpolated_quantile(a, &sorted))
-                    .collect()
-            }
-            Some(w) => self
-                .alpha
-                .iter()
-                .map(|&a| weighted_quantile(a, labels, w, &order))
-                .collect(),
-        }
+        intercepts(info.label_values(), info.weights, &self.alpha)
     }
 
     fn default_metric(&self) -> EvalMetric {
@@ -536,15 +556,12 @@ mod tests {
         assert_eq!(p, [1.0, 2.0, 3.0, -1.0, 0.0, 5.0]);
     }
 
-    /// Unweighted intercepts interpolate on the (n+1)α grid and clamp at the
-    /// ends; weighted ones step through the cumulative weights.
+    /// Both weighted and unweighted intercepts use the inverse empirical CDF.
     #[test]
     fn quantile_intercepts() {
         let obj = Quantile::new(&[0.1, 0.25, 0.5, 0.9]).unwrap();
         let labels = [4.0f32, 1.0, 3.0, 2.0];
-        // n = 4: α ≤ 0.2 → min; 0.25·5 = 1.25 → v0 + 0.25(v1−v0) = 1.25;
-        // 0.5·5 = 2.5 → 2.5; α ≥ 0.8 → max.
-        assert_eq!(base_margins(&obj, &labels, None), vec![1.0, 1.25, 2.5, 4.0]);
+        assert_eq!(base_margins(&obj, &labels, None), vec![1.0, 1.0, 2.0, 4.0]);
         // Sorted weights 1,1,1,5 (labels 1,2,3,4): cdf 1,2,3,8.
         let w = [5.0f32, 1.0, 1.0, 1.0];
         // thresholds 0.8, 2, 4, 7.2 → first cdf ≥ threshold: 1, 2, 4, 4.
@@ -552,7 +569,11 @@ mod tests {
             base_margins(&obj, &labels, Some(&w)),
             vec![1.0, 2.0, 4.0, 4.0]
         );
-        assert!(base_margins(&obj, &[], None)[0].is_nan());
+        assert_eq!(base_margins(&obj, &[], None), vec![0.0; 4]);
+        assert_eq!(
+            intercepts(&labels, Some(&[0.0, 0.0, 1.0, 1.0]), &[0.0, 0.5, 1.0]),
+            vec![2.0, 2.0, 3.0]
+        );
     }
 
     #[test]

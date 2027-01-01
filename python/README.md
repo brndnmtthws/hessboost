@@ -759,6 +759,18 @@ a constructor parameter.
 
 ## Differences from XGBoost's Python package
 
+The parity suite targets XGBoost 3.5.0. Categorical splits default to
+one-hot; set `max_cat_to_onehot=4` for the previous partition threshold.
+Poisson regression has no default `max_delta_step` bound. Gamma regression
+reports `gamma-deviance` by default; set `eval_metric="gamma-nloglik"` for
+the previous metric.
+Older Poisson, Tweedie and Cox models with intercepts below `1e-6` can
+be saved in native binary or JSON. XGBoost export refuses these models
+because 3.5 would raise the intercept on reload.
+XGBoost 3.5 uses `scale_pos_weight` only with logistic losses. hessboost
+also accepts it for squared error and Gamma regression, scaling the weight
+of labels equal to 1. Use explicit row weights for portable regression fits.
+
 - Errors: `hessboost.HessboostError` (a `ValueError`) for refused inputs,
   with subclasses `InvalidDataError` (data content: labels outside the
   objective's domain, negative weights, bad groups or bounds; the message

@@ -70,7 +70,7 @@ pub(super) fn fold_groups<T: Send, A>(
 ///
 /// Gains are `2^rel - 1` with the standard `1 / log2(rank + 2)` discount.
 /// Supports XGBoost's `@k` truncation (e.g. `ndcg@5`). Higher is better.
-/// A group whose ideal DCG is zero contributes `0`. Named `ndcg@k` with a
+/// A group whose ideal DCG is zero contributes `1`. Named `ndcg@k` with a
 /// cutoff, else `ndcg`, as XGBoost reports it.
 #[derive(Debug, Clone)]
 pub(crate) struct Ndcg {
@@ -110,7 +110,7 @@ impl Ndcg {
 
         let idcg = ideal_dcg(labels, cut);
 
-        if idcg <= 0.0 { 0.0 } else { dcg / idcg }
+        if idcg <= 0.0 { 1.0 } else { dcg / idcg }
     }
 }
 
@@ -172,7 +172,7 @@ fn ideal_dcg(labels: &[f32], cut: usize) -> f64 {
 ///
 /// Relevance is binarized as `label > 0`. Supports `@k` truncation (e.g.
 /// `map@10`), which restricts the precision sum to the top-`k` ranks. Higher is
-/// better. A group with no relevant documents contributes `0`. Named `map@k`
+/// better. A group with no relevant documents contributes `1`. Named `map@k`
 /// with a cutoff, else `map`, as XGBoost reports it.
 #[derive(Debug, Clone)]
 pub(crate) struct MeanAveragePrecision {
@@ -206,7 +206,7 @@ impl MeanAveragePrecision {
 
         let num_rel = labels.iter().filter(|&&l| l > 0.0).count();
         if num_rel == 0 {
-            return 0.0;
+            return 1.0;
         }
 
         let mut hits = 0usize;
@@ -217,7 +217,7 @@ impl MeanAveragePrecision {
                 ap += hits as f64 / (p + 1) as f64;
             }
         }
-        ap / num_rel as f64
+        ap / num_rel.min(cut) as f64
     }
 }
 
@@ -250,10 +250,6 @@ impl Metric for MeanAveragePrecision {
     }
 }
 
-/// XGBoost's default ranking cutoff (`LambdaRankParam::DefaultK`), used by
-/// `pre` without an `@k` suffix.
-const DEFAULT_TOP_K: usize = 32;
-
 /// Precision at `k` over query groups (`pre`, `pre@k`), as XGBoost's
 /// `EvalPrecision`. Each group ranks its documents by descending prediction
 /// (stable for ties) and scores `Σ_{rank < n} label / n` with
@@ -262,7 +258,7 @@ const DEFAULT_TOP_K: usize = 32;
 /// at `1`. Without group information the whole dataset is one query. Empty
 /// and zero-weight groups are skipped; without any rows or weight the
 /// result is `0`, like the other ranking metrics.
-/// Plain `pre` uses `k = 32`, XGBoost's default cutoff. Labels must be
+/// Plain `pre` uses the full query. Labels must be
 /// binary (within `1e-6` of `0` or `1`); XGBoost aborts otherwise, and this
 /// metric returns NaN. Higher is better.
 #[derive(Debug, Clone)]
@@ -272,11 +268,11 @@ pub(crate) struct Precision {
 }
 
 impl Precision {
-    /// `pre@k`, or `pre` (cutoff 32) when `k` is `None`. The caller
+    /// `pre@k`, or `pre` (full list) when `k` is `None`. The caller
     /// guarantees `k >= 1`.
     pub(super) fn new(k: Option<usize>) -> Self {
         Precision {
-            k: k.unwrap_or(DEFAULT_TOP_K),
+            k: k.unwrap_or(usize::MAX),
             name: cutoff_name("pre", k),
         }
     }
@@ -345,6 +341,32 @@ mod tests {
     use super::*;
     use crate::data::GroupInfo;
 
+    #[test]
+    fn full_list_precision_and_weighted_queries_without_hits() {
+        let mut labels = [0.0; 40];
+        labels[32..].fill(1.0);
+        assert_eq!(Precision::new(None).eval(&[0.0; 40], &labels, None), 0.2);
+        let groups = GroupInfo::from_sizes(&[2, 2]);
+        for metric in [
+            &Ndcg::default() as &dyn Metric,
+            &MeanAveragePrecision::default(),
+        ] {
+            // The empty-relevance group contributes its full weight.
+            let score = metric.eval_grouped(
+                &[1.0; 4],
+                &[0.0, 0.0, 0.0, 1.0],
+                Some(&[3.0, 3.0, 1.0, 1.0]),
+                Some(&groups),
+            );
+            let second = metric.eval(&[1.0; 2], &[0.0, 1.0], None);
+            assert_eq!(score, (3.0 + second) / 4.0);
+        }
+        assert_eq!(
+            MeanAveragePrecision::new(Some(1)).eval(&[1.0; 2], &[1.0; 2], None),
+            1.0
+        );
+    }
+
     /// Two groups of four: the top-2 of the first holds one relevant
     /// document, the second two; `k` is clipped to a group's size.
     #[test]
@@ -356,7 +378,7 @@ mod tests {
         // Group 1 top-2 = rows 0, 1 -> 1/2; group 2 top-2 = rows 5, 6 -> 1.
         let v = at2.eval_grouped(&preds, &labels, None, Some(&group));
         assert!((v - 0.75).abs() < 1e-12, "{v}");
-        // Default k = 32 covers each whole group: 2/4 in both.
+        // Full list: 2/4 in both.
         let v = Precision::new(None).eval_grouped(&preds, &labels, None, Some(&group));
         assert!((v - 0.5).abs() < 1e-12, "{v}");
     }

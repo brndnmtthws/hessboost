@@ -5,7 +5,7 @@
 //!
 //! A task is four `u64`s: `(request, feature)` (request in the low word),
 //! `(slot, direction)`, its result index, and the first bin of its sorting
-//! workspace.
+//! workspace (`u64::MAX` for one-hot search, which needs no workspace).
 
 use crate::train::{NumericResults, Regularization, ScanReg, shuffle_pair, warp_prefix};
 use crate::{F64x2, FULL, SCAN_WARPS, ld, st};
@@ -50,11 +50,11 @@ pub struct SortWorkspace {
     pub order: *mut u32,
 }
 
-/// Each category's sort key: its weight (`CalcWeightCat`), or 0 for a
-/// category whose Hessian is not positive or below `min_child_weight`;
+/// Each category's sort key: its unregularized weight (`CalcWeightCat`),
+/// or 0 for a category whose Hessian is not positive;
 /// `order` starts as the identity. A non-finite key flags the task's result
-/// (`meta` status 3) for the host. Features below 4 categories search
-/// one-hot and need no keys. `meta` is a direct parameter: an atomic on a
+/// (`meta` status 3) for the host. One-hot tasks need no keys.
+/// `meta` is a direct parameter: an atomic on a
 /// generic address would also need a local-memory path.
 ///
 /// # Safety
@@ -64,7 +64,7 @@ pub struct SortWorkspace {
 /// words; each task's feature `f` has entries `f` and `f + 1` in
 /// `feature_first`, with `feature_first[f] <= feature_first[f + 1] <=
 /// total_bins`; `pool` holds `total_bins` bins for each task's slot; `keys`
-/// and `order` hold each task's workspace (`feature_first[f + 1] -
+/// and `order` hold each partition task's workspace (`feature_first[f + 1] -
 /// feature_first[f]` entries from its workspace word), no two tasks' sharing
 /// an entry; and `meta` holds each task's result's status word `4 *
 /// result`, only accessed atomically during the launch.
@@ -74,18 +74,11 @@ pub unsafe fn category_keys(
     feature_first: *const u32,
     total_bins: u64,
     work: CategoryTasks,
-    regularization: Regularization,
     workspace: SortWorkspace,
     meta: *mut u32,
 ) {
     let CategoryTasks { tasks, n_tasks } = work;
     let SortWorkspace { keys, order } = workspace;
-    let Regularization {
-        lambda,
-        alpha,
-        max_delta_step,
-        min_child_weight,
-    } = regularization;
     let mut t = thread::blockIdx_x();
     while t < n_tasks {
         // SAFETY: `t < n_tasks` (loop condition): the task's four words are
@@ -98,7 +91,8 @@ pub unsafe fn category_keys(
         let first = unsafe { ld(feature_first, f) };
         // SAFETY: as for `first`.
         let len = u64::from(unsafe { ld(feature_first, f + 1) } - first);
-        if len >= 4 {
+        // SAFETY: the workspace word is within this task's four words.
+        if unsafe { ld(task, 3) } != u64::MAX {
             // SAFETY: the task's words 1 to 3 are within `tasks` (the
             // contract).
             let slot = u64::from(unsafe { ld(task, 1) } as u32);
@@ -112,30 +106,7 @@ pub unsafe fn category_keys(
                 // SAFETY: `i < len` (loop condition): one of the feature's
                 // bins, within the slot's histogram (the contract).
                 let s = unsafe { ld(bins, i) };
-                let mut key = 0.0f32;
-                // CalcWeightCat checks min_child_weight before
-                // CalcWeight's non-positive-Hessian case, and does not
-                // apply node bounds. A NaN Hessian passes both (and
-                // flags the task below).
-                if s.y.partial_cmp(&min_child_weight) != Some(Ordering::Less)
-                    && !matches!(
-                        s.y.partial_cmp(&0.0),
-                        Some(Ordering::Less | Ordering::Equal)
-                    )
-                {
-                    let threshold = if s.x > alpha {
-                        s.x - alpha
-                    } else if s.x < -alpha {
-                        s.x + alpha
-                    } else {
-                        0.0
-                    };
-                    let mut weight = -threshold / (s.y + lambda);
-                    if max_delta_step != 0.0 && weight.abs() > max_delta_step {
-                        weight = max_delta_step.copysign(weight);
-                    }
-                    key = weight as f32;
-                }
+                let key = if s.y <= 0.0 { 0.0 } else { (-s.x / s.y) as f32 };
                 // SAFETY: `i < len`: entry `i` of the task's workspace in
                 // `keys` and `order` (the contract), which only this thread
                 // writes (one block per task, disjoint workspaces).
@@ -167,7 +138,7 @@ pub unsafe fn category_keys(
 ///
 /// As [`category_keys`] for the grid, blocks, tasks and `feature_first`,
 /// with `width` positive. `meta` holds each task's result's status word;
-/// for each task whose status is not 3 and whose feature has `len >= 4`
+/// for each partition task whose status is not 3 and whose feature has `len`
 /// bins, `keys` and `source` hold its workspace (`len` entries from its
 /// workspace word), `source`'s a permutation of `0..len`, and `dest` holds
 /// it too, overlapping neither `keys` nor `source` nor another task's.
@@ -198,7 +169,7 @@ pub unsafe fn category_merge(
         // (so the non-total NaN keys are never merged for it).
         // SAFETY: the task's word 2 is within `tasks`, and `meta` holds its
         // result's status word (the contract).
-        if unsafe { ld(meta, 4 * ld(task, 2)) } != 3 && len >= 4 {
+        if unsafe { ld(meta, 4 * ld(task, 2)) } != 3 && at != u64::MAX {
             let mut i = u64::from(thread::threadIdx_x());
             while i < len {
                 let start = (i / (2 * width)) * (2 * width);
@@ -241,7 +212,7 @@ pub unsafe fn category_merge(
 }
 
 /// A categorical scan's tasks: `tasks[4 t..]` for `t < n_tasks`, each
-/// request's `totals` and `params` (root gain, lower, upper), and whether
+/// request's `totals` and `params` (root gain, lower, upper, constrained), and whether
 /// the tree's histograms are certified exact.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -249,7 +220,7 @@ pub struct CategoricalTasks {
     pub tasks: *const u64,
     pub n_tasks: u64,
     pub totals: *const F64x2,
-    pub params: *const f32,
+    pub params: *const f64,
     pub exact: u32,
 }
 
@@ -281,7 +252,7 @@ unsafe fn chain_row(w: u32) -> *mut F64x2 {
 }
 
 /// One warp per categorical feature forms the prefix and suffix statistics
-/// over the categories in key order (or, one-hot below 4 categories, lane 0
+/// over the categories in key order (or, for one-hot tasks, lane 0
 /// the missing statistics), then all lanes score candidates with the
 /// numeric search's scorer. Without `exact`, lane 0 chains them in the
 /// CPU's order; with `exact` (the tree's histograms certified exact, as for
@@ -301,11 +272,12 @@ unsafe fn chain_row(w: u32) -> *mut F64x2 {
 /// words of each task's result (no two tasks share a result), `children`
 /// its two entries and `sets` its [`CAT_SET_BINS`]. For each task whose
 /// result's status is not 3: `totals` and `params` (root gain, lower,
-/// upper) hold its request; its feature `f` has entries `f` and `f + 1` in
+/// upper, constrained) hold its request; its feature `f` has entries `f` and `f + 1` in
 /// `feature_first`, with `feature_first[f] <= feature_first[f + 1] <=
 /// total_bins`; `pool` holds `total_bins` bins for its slot; and, for a
-/// feature of at least 4 bins, `order` holds its sorted workspace (`len`
-/// entries from its workspace word, a permutation of `0..len`).
+/// partition, `order` holds its sorted workspace (`len` entries from its
+/// workspace word, a permutation of `0..len`). For one-hot tasks,
+/// `2 * len + 32` fits in `u32`.
 #[kernel]
 #[launch_bounds(32)]
 pub unsafe fn scan_categorical(
@@ -360,7 +332,7 @@ pub unsafe fn scan_categorical(
             let bins = unsafe { pool.add((slot * total_bins + u64::from(first)) as usize) };
             // SAFETY: `totals` holds the request's total (the contract).
             let total = unsafe { ld(totals, request) };
-            // SAFETY: `params` holds the request's three values, and the
+            // SAFETY: `params` holds the request's four values, and the
             // task's word 1 is within `tasks` (the contract).
             let reg = unsafe {
                 ScanReg::new(
@@ -370,7 +342,7 @@ pub unsafe fn scan_categorical(
                     (ld(task, 1) >> 32) as u32 as i32,
                 )
             };
-            let onehot = len < 4;
+            let onehot = workspace == u64::MAX;
             let depth = len.min(64);
             // At most `CAT_SET_BINS`: chain entries `< 2 * steps` fit a row.
             let steps = if onehot { 0 } else { depth - 1 };

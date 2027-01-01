@@ -471,7 +471,7 @@ fn student_t_f32_predictions_keep_df_above_one_at_the_floor() {
 }
 
 #[test]
-fn dist_poisson_trains_like_count_poisson_without_max_delta_step() {
+fn poisson_objectives_fit_counts_with_different_curvatures() {
     let d = sampled(2000, 8, |a, b| Dist::Poisson {
         rate: 0.5 + 8.0 * a * b,
     });
@@ -487,8 +487,18 @@ fn dist_poisson_trains_like_count_poisson_without_max_delta_step() {
             .unwrap()
     };
     let (dist, count) = (fit(dist(DistFamily::Poisson)), fit(Objective::Poisson));
-    for (a, b) in dist.as_slice().iter().zip(count.as_slice()) {
-        assert!((a - b).abs() <= 1e-4 * b.abs(), "{a} vs {b}");
+    assert_ne!(dist, count);
+    for fit in [dist, count] {
+        let deviance = |p: f32, y: f32| p - y * p.ln();
+        let labels = d.labels().unwrap();
+        let initial: f32 = labels.iter().map(|&y| deviance(2.0, y)).sum();
+        let fitted: f32 = fit
+            .as_slice()
+            .iter()
+            .zip(labels)
+            .map(|(&p, &y)| deviance(p, y))
+            .sum();
+        assert!(fitted < initial, "{fitted} vs {initial}");
     }
 }
 

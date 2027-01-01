@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate XGBoost 3.4.2 parity fixtures for hessboost.
+"""Generate XGBoost 3.5.0 parity fixtures for hessboost.
 
 Trains real XGBoost (single thread) on deterministic synthetic datasets, one
 case per supported feature, and writes `fixtures/<name>.json` holding the data,
@@ -45,7 +45,7 @@ def _to_json_floats(values: np.ndarray) -> list:
 
 
 # The pinned release (scripts/requirements-xgboost.txt).
-XGBOOST_VERSION = "3.4.2"
+XGBOOST_VERSION = "3.5.0"
 
 FIX_DIR = os.path.join(os.path.dirname(__file__), "..", "fixtures")
 
@@ -196,8 +196,7 @@ def y_multi_heavy_tail(x, rng):
 
 def y_regression_ones(x, rng):
     """y_regression with the rows where column 3 is below 0.35 (about a
-    third, so a split can find them) labeled exactly 1: the rows
-    `scale_pos_weight` reweights in XGBoost's `RegLossObj`."""
+    third, so a split can find them) labeled exactly 1."""
     return np.where(x[:, 3] < 0.35, 1.0, y_regression(x, rng)).astype(np.float32)
 
 
@@ -208,7 +207,7 @@ def y_gamma_ones(x, rng):
 
 def y_multi_regression_ones(x, rng):
     """y_multi_regression with the cells of target j where column 5 + j is
-    below 0.3 labeled exactly 1, so each target reweights other rows."""
+    below 0.3 labeled exactly 1."""
     ones = x[:, 5:8] < 0.3
     return np.where(ones, 1.0, y_multi_regression(x, rng)).astype(np.float32)
 
@@ -307,15 +306,19 @@ CASES: dict[str, tuple[Callable[..., Any], dict[str, Any], dict[str, Any]]] = {
         {},
         {"categorical": True},
     ),
-    # categorical splits with missing values in the categorical columns, so
-    # the forward and backward partition scans differ; 80 categories exceed
-    # XGBoost's max_cat_threshold (64)
+    # Default one-hot search also covers high cardinality and missing values.
     "categorical_missing_reg_d6": (
         y_category_effects,
         {},
         {"categorical": (6, 80), "missing": 0.2},
     ),
-    # fewer than max_cat_to_onehot (4) categories: one-hot splits
+    # Explicit partition search in both directions; 80 categories exceed
+    # max_cat_threshold (64).
+    "categorical_partition_missing_d6": (
+        y_category_effects,
+        {"max_cat_to_onehot": 4},
+        {"categorical": (6, 80), "missing": 0.2},
+    ),
     "categorical_onehot_reg_d6": (
         y_category_effects,
         {},
@@ -336,7 +339,7 @@ CASES: dict[str, tuple[Callable[..., Any], dict[str, Any], dict[str, Any]]] = {
         {"objective": "reg:logistic", "scale_pos_weight": 2.0, "max_depth": 4},
         {"drop": ("base_score",), "weighted": True, "tol_train": TOL_TRAIN_PROB},
     ),
-    # Deprecated alias: XGBoost 3.4.2 trains it as reg:squarederror (with a
+    # Deprecated alias: XGBoost trains it as reg:squarederror (with a
     # warning) and saves the model objective as reg:squarederror.
     "reg_linear_d6": (y_regression, {"objective": "reg:linear"}, {}),
     "softprob_d4": (
@@ -349,12 +352,31 @@ CASES: dict[str, tuple[Callable[..., Any], dict[str, Any], dict[str, Any]]] = {
         {"objective": "multi:softmax", "num_class": 3, "max_depth": 4},
         {},
     ),
-    "poisson_d4": (y_poisson, {"objective": "count:poisson", "max_depth": 4}, {}),
-    "gamma_d4": (y_gamma, {"objective": "reg:gamma", "max_depth": 4}, {}),
+    "poisson_d4": (
+        y_poisson,
+        {"objective": "count:poisson", "max_depth": 4},
+        {"evals": True, "test_weighted": True},
+    ),
+    "poisson_zero_base_d4": (
+        y_poisson,
+        {"objective": "count:poisson", "base_score": 0.0, "max_depth": 4},
+        {"evals": True},
+    ),
+    "gamma_d4": (y_gamma, {"objective": "reg:gamma", "max_depth": 4}, {"evals": True}),
     "tweedie_d4": (
         y_tweedie,
         {"objective": "reg:tweedie", "tweedie_variance_power": 1.5, "max_depth": 4},
         {},
+    ),
+    "tweedie_power1_d4": (
+        y_poisson,
+        {"objective": "reg:tweedie", "tweedie_variance_power": 1.0, "max_depth": 4},
+        {"evals": True},
+    ),
+    "tweedie_power1p3_d4": (
+        y_tweedie,
+        {"objective": "reg:tweedie", "tweedie_variance_power": 1.3, "max_depth": 4},
+        {"evals": True},
     ),
     # evals: the default metric is `mphe` (pseudo-Huber without factor 2)
     "huber_d4": (
@@ -402,38 +424,37 @@ CASES: dict[str, tuple[Callable[..., Any], dict[str, Any], dict[str, Any]]] = {
         {"objective": "binary:logitraw", "scale_pos_weight": 3.0, "max_depth": 4},
         {"drop": ("base_score",), "evals": True},
     ),
-    # scale_pos_weight in the other RegLossObj objectives: rows labeled exactly
-    # 1 weigh scale_pos_weight times as much, in the gradient and (without
-    # base_score) the Newton intercept, which replaces the label mean.
+    # 3.5 only reads scale_pos_weight for logistic losses. Keep the regression
+    # cases' names (and thus seeds), applying the multiplier as sample weights.
     "nobs_reg_spw3_weighted_d4": (
         y_regression_ones,
-        {"scale_pos_weight": 3.0, "max_depth": 4},
-        {"drop": ("base_score",), "weighted": True, "evals": True},
+        {"max_depth": 4},
+        {"drop": ("base_score",), "weighted": True, "evals": True, "weight_ones": 3.0},
     ),
     "reg_spw0p5_exact_d4": (
         y_regression_ones,
-        {"scale_pos_weight": 0.5, "tree_method": "exact", "max_depth": 4},
-        {},
+        {"tree_method": "exact", "max_depth": 4},
+        {"weight_ones": 0.5},
     ),
     "nobs_reg_linear_spw2_d4": (
         y_regression_ones,
-        {"objective": "reg:linear", "scale_pos_weight": 2.0, "max_depth": 4},
-        {"drop": ("base_score",)},
+        {"objective": "reg:linear", "max_depth": 4},
+        {"drop": ("base_score",), "weight_ones": 2.0},
     ),
     "nobs_gamma_spw3_d4": (
         y_gamma_ones,
-        {"objective": "reg:gamma", "scale_pos_weight": 3.0, "max_depth": 4},
-        {"drop": ("base_score",)},
+        {"objective": "reg:gamma", "max_depth": 4},
+        {"drop": ("base_score",), "weight_ones": 3.0, "evals": True, "test_weighted": True},
     ),
     "gamma_spw0p5_weighted_exact_d4": (
         y_gamma_ones,
         {
             "objective": "reg:gamma",
-            "scale_pos_weight": 0.5,
             "tree_method": "exact",
             "max_depth": 4,
+            "eval_metric": ["gamma-deviance", "gamma-nloglik"],
         },
-        {"weighted": True},
+        {"weighted": True, "weight_ones": 0.5, "evals": True},
     ),
     "hinge_d4": (y_binary, {"objective": "binary:hinge", "max_depth": 4}, {"evals": True}),
     "hinge_exact_d4": (
@@ -463,6 +484,16 @@ CASES: dict[str, tuple[Callable[..., Any], dict[str, Any], dict[str, Any]]] = {
             "eval_metric": ["pre", "pre@5"],
         },
         {"ranking": True, "evals": True, "test_weighted": True},
+    ),
+    "evals_full_rank_d4": (
+        y_relevance_binary,
+        {
+            "objective": "rank:ndcg",
+            "max_depth": 4,
+            "lambdarank_num_pair_per_sample": 50,
+            "eval_metric": ["pre", "map", "map@5", "ndcg"],
+        },
+        {"ranking": True, "group_size": 50, "evals": True, "test_weighted": True},
     ),
     # ranking: groups of 20 and topk=20 enumerate every unordered pair. The
     # Rust objective reproduces XGBoost's top-k accumulation/normalization.
@@ -563,11 +594,11 @@ CASES: dict[str, tuple[Callable[..., Any], dict[str, Any], dict[str, Any]]] = {
         {"objective": "binary:logistic", "scale_pos_weight": 3.0, "max_depth": 4},
         {"drop": ("base_score",), "tol_train": TOL_TRAIN_PROB},
     ),
-    # scale_pos_weight per cell: a cell labeled 1 is reweighted, not its row
+    # A single weight per row, shared by all three targets.
     "multi_reg3_spw3_weighted_nobs_d4": (
         y_multi_regression_ones,
-        {"scale_pos_weight": 3.0, "max_depth": 4},
-        {"drop": ("base_score",), "weighted": True},
+        {"max_depth": 4},
+        {"drop": ("base_score",), "weighted": True, "weight_ones": 3.0},
     ),
     "multi_huber_weighted_d4": (
         y_multi_heavy_tail,
@@ -733,6 +764,11 @@ CASES: dict[str, tuple[Callable[..., Any], dict[str, Any], dict[str, Any]]] = {
     "mot_reg3_categorical_d6": (
         y_multi_regression,
         {"multi_strategy": "multi_output_tree"},
+        {"categorical": True},
+    ),
+    "mot_reg3_partition_d6": (
+        y_multi_regression,
+        {"multi_strategy": "multi_output_tree", "max_cat_to_onehot": 4},
         {"categorical": True},
     ),
     "mot_label_binary_d4": (
@@ -1132,6 +1168,12 @@ def build_case(name: str) -> dict:
         hi_train, hi_test = upper[:N_TRAIN], upper[N_TRAIN:]
 
     weights = rng.uniform(0.5, 2.0, N_TRAIN).astype(np.float32) if opts.get("weighted") else None
+    if "weight_ones" in opts:
+        assert y_train is not None
+        if weights is None:
+            weights = np.ones(N_TRAIN, dtype=np.float32)
+        ones = y_train == 1.0
+        weights[ones.any(axis=1) if ones.ndim == 2 else ones] *= opts["weight_ones"]
     group_sizes = test_group_sizes = None
     if opts.get("ranking"):
         group_size = opts.get("group_size", GROUP_SIZE)
@@ -1290,8 +1332,7 @@ def _refresh(spec: dict, train_params: dict, booster: xgb.Booster, x_train, y_tr
 
 def _ranges(booster: xgb.Booster, dtest, dcontrib) -> dict:
     """`iteration_range` margins, prefix-range contributions / leaf indices,
-    and `booster[begin:end:step]` slice margins. Slice spans are multiples
-    of their step (XGBoost 3.4.2 rejects other spans)."""
+    and `booster[begin:end:step]` slice margins, including a partial last step."""
     rounds = booster.num_boosted_rounds()
     half = rounds // 2
     spans = [(0, half), (rounds // 4, 3 * rounds // 4), (half, rounds), (rounds - 1, rounds)]
@@ -1317,7 +1358,7 @@ def _ranges(booster: xgb.Booster, dtest, dcontrib) -> dict:
         }
         for e in (1, half)
     ]
-    triples = [(0, half, 1), (1, 1 + 3 * ((rounds - 1) // 3), 3), (half, rounds, 1)]
+    triples = [(0, half, 1), (1, 1 + 3 * ((rounds - 1) // 3), 3), (1, rounds, 3), (half, rounds, 1)]
     slices = [
         {
             "begin": b,

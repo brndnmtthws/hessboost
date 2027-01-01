@@ -143,6 +143,10 @@ fn normalize_group(out: &mut [GradPair], sum_lambda: f64, query_weight: f32, wei
 }
 
 impl Loss for LambdaMart {
+    fn base_margins_info(&self, _: &MetaInfo) -> Vec<f32> {
+        vec![0.0]
+    }
+
     fn name(&self) -> &str {
         match self.mode {
             RankMode::Pairwise => "rank:pairwise",

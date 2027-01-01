@@ -11,7 +11,7 @@
 //!
 //! Monotone and interaction constraints are honored during split search.
 
-use super::categorical::sweep_categorical;
+use super::categorical::{CategorySearch, sweep_categorical};
 use super::shared::{
     BuilderConfig, InteractionState, LeafRows, finalize_leaf_values, permits, rayon_available,
     sum_rows, xgb_node_gain,
@@ -233,6 +233,7 @@ impl<'a> ExactTreeBuilder<'a> {
                 .collect();
             let reuse_guard = self.reuse.as_ref().map(RefCell::borrow);
             let level = Level {
+                max_cat_to_onehot: self.config.params.max_cat_to_onehot,
                 reg: &self.config.reg,
                 cons: &self.config.cons,
                 cols,
@@ -297,7 +298,9 @@ impl<'a> ExactTreeBuilder<'a> {
             for &nid in &active {
                 let slot = slot_of_node[nid];
                 let b = &best[slot];
-                if !b.valid(self.config.params.gamma, self.config.reg.min_child_weight) {
+                if !b.valid(self.config.params.gamma, self.config.reg.min_child_weight)
+                    || b.loss_chg <= super::split::ParentGain::Exact(root_gain[slot]).tolerance()
+                {
                     continue; // stays a leaf; value finalized below
                 }
 
@@ -471,6 +474,7 @@ impl Scratch {
 
 /// The read-only state of one level's split search.
 struct Level<'a> {
+    max_cat_to_onehot: u32,
     reg: &'a RegParams,
     cons: &'a MonotoneConstraints,
     cols: &'a SortedColumns,
@@ -500,7 +504,7 @@ impl Level<'_> {
         // Scoring context of active node `nid` (dense slot `slot`) for `f`.
         let scorer = |slot: usize, nid: usize| SplitScorer {
             reg,
-            root_gain: self.root_gain[slot],
+            root_gain: super::split::ParentGain::Exact(self.root_gain[slot]),
             bounds: self.node_bounds[nid],
             dir,
         };
@@ -551,10 +555,12 @@ impl Level<'_> {
                     &cats,
                     self.node_stats[nid],
                     &scorer(slot, nid),
-                    f,
-                    self.reuse.map(|r| r as &dyn CategoricalPenalty),
-                    // `min_child_groups` is refused with `tree_method = exact`.
-                    None,
+                    CategorySearch {
+                        feature: f,
+                        max_cat_to_onehot: self.max_cat_to_onehot,
+                        penalty: self.reuse.map(|r| r as &dyn CategoricalPenalty),
+                        groups: None,
+                    },
                 );
             }
             return;
@@ -878,6 +884,7 @@ mod tests {
             .with_feature_types(&[FeatureType::Categorical])
             .unwrap();
         let params = TrainingParams::builder()
+            .max_cat_to_onehot(4)
             .max_depth(1)
             .min_child_weight(0.0)
             .gamma(0.0)

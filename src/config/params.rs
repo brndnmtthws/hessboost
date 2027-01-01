@@ -19,11 +19,9 @@ use std::sync::Arc;
 /// The bound on each leaf weight's absolute value. XGBoost
 /// `max_delta_step`.
 ///
-/// XGBoost reads an unset `max_delta_step` as the objective's default and
-/// an explicit `0` as "no bound", so the three states stay distinct: for
-/// [`Objective::Poisson`] the default is `0.7` (the same value also
-/// stabilizes the Poisson Hessian), and [`Unbounded`](Self::Unbounded)
-/// turns that off.
+/// Since XGBoost 3.5 every objective defaults to unbounded steps.
+/// The flat parameter form preserves the difference between an omitted
+/// key and an explicit `0`.
 ///
 /// ```
 /// use hessboost::config::MaxDeltaStep;
@@ -47,8 +45,7 @@ use std::sync::Arc;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub enum MaxDeltaStep {
-    /// The objective's default: `0.7` for [`Objective::Poisson`], otherwise
-    /// no bound (also for a custom loss). XGBoost's unset `max_delta_step`.
+    /// XGBoost's unset `max_delta_step` (no bound).
     #[default]
     ObjectiveDefault,
     /// No bound, even where the objective has a default. XGBoost
@@ -57,17 +54,6 @@ pub enum MaxDeltaStep {
     /// Every leaf weight lies in `[-v, v]`; `v` must be positive and finite
     /// once rounded to `f32`.
     Bounded(f64),
-}
-
-impl MaxDeltaStep {
-    /// The bound in effect for `objective`, with XGBoost's `0` for none.
-    pub(crate) fn resolve(self, objective: &Objective) -> f64 {
-        match self {
-            MaxDeltaStep::ObjectiveDefault => objective.default_max_delta_step(),
-            MaxDeltaStep::Unbounded => 0.0,
-            MaxDeltaStep::Bounded(v) => v,
-        }
-    }
 }
 
 /// Which booster to use in the ensemble.
@@ -460,6 +446,8 @@ pub struct TrainingParams {
     pub exceedance_weight: Option<Vec<f32>>,
     /// Global bias / initial prediction (in probability space where applicable).
     /// `None` means "estimate from the labels", matching modern XGBoost.
+    /// Poisson, Tweedie and Cox floor the intercept at `1e-6` before
+    /// taking its logarithm.
     /// XGBoost `base_score`.
     pub base_score: Option<f64>,
     /// The metrics evaluated on every eval set, in order (the last one
@@ -535,6 +523,11 @@ pub struct TrainingParams {
     pub grow_policy: GrowPolicy,
     /// Maximum number of histogram bins per feature. XGBoost `max_bin`.
     pub max_bin: usize,
+    /// Features with fewer categories than this use one-hot splits. At or
+    /// above it, search ordered partitions. XGBoost 3.5 defaults to
+    /// `u32::MAX` (one-hot); set `4` for the earlier threshold. Must be
+    /// positive. LightGBM split options have their own categorical search.
+    pub max_cat_to_onehot: u32,
     /// Per-feature monotone constraints (empty = none). XGBoost `monotone_constraints`.
     pub monotone_constraints: Vec<Monotone>,
     /// Allowed feature-interaction groups (empty = none). Each inner vector lists
@@ -707,6 +700,7 @@ impl Default for TrainingParams {
             tree_method: TreeMethod::Auto,
             grow_policy: GrowPolicy::DepthWise,
             max_bin: 256,
+            max_cat_to_onehot: u32::MAX,
             monotone_constraints: Vec::new(),
             interaction_constraints: Vec::new(),
             num_parallel_tree: 1,
@@ -1115,6 +1109,20 @@ impl TrainingParams {
 
     /// Histogram bins, tree size bounds, and the symmetric-growth depth.
     fn validate_tree_shape(&self) -> Result<()> {
+        ensure(
+            "max_cat_to_onehot",
+            self.max_cat_to_onehot > 0,
+            "must be >= 1",
+        )?;
+        ensure(
+            "max_cat_to_onehot",
+            self.max_cat_to_onehot == u32::MAX
+                || (self.extra_trees.is_none()
+                    && self.path_smooth == 0.0
+                    && self.booster != BoosterKind::GbLinear
+                    && self.grow_policy != GrowPolicy::Symmetric),
+            "requires XGBoost categorical split search",
+        )?;
         ensure(
             "max_bin",
             self.max_bin >= 2,
@@ -1667,16 +1675,17 @@ impl TrainingParams {
         }
     }
 
-    /// The `max_delta_step` in effect (`0` = no bound): the configured
-    /// bound, or the objective's default (XGBoost's 0.7 for
-    /// `count:poisson`).
+    /// The `max_delta_step` in effect (`0` = no bound).
     pub(crate) fn effective_max_delta_step(&self) -> f64 {
-        self.max_delta_step.resolve(&self.objective)
+        match self.max_delta_step {
+            MaxDeltaStep::ObjectiveDefault | MaxDeltaStep::Unbounded => 0.0,
+            MaxDeltaStep::Bounded(v) => v,
+        }
     }
 
     /// The loss this configuration trains with on data with `n_targets`
     /// label columns: the custom loss itself, or the built-in objective's
-    /// with its parameters, the `max_delta_step` in effect, and (with
+    /// with its parameters and (with
     /// `multi_strategy = multi_output_tree`) the shared-tree split of a
     /// `dist:*` objective.
     ///
@@ -1696,7 +1705,6 @@ impl TrainingParams {
         self.objective.build_loss(&LossContext {
             n_targets,
             exceedance_weight: self.exceedance_weight.as_deref(),
-            max_delta_step: self.effective_max_delta_step(),
             shared_tree_seed: (self.multi_strategy == MultiStrategy::MultiOutputTree)
                 .then_some(self.seed),
             seed: self.seed,
@@ -1842,6 +1850,8 @@ impl TrainingParamsBuilder {
         grow_policy: GrowPolicy => params.grow_policy);
     setter!(/// Set the maximum histogram bins per feature.
         max_bin: usize => params.max_bin);
+    setter!(/// Use one-hot splits below this category count (`max_cat_to_onehot`).
+        max_cat_to_onehot: u32 => params.max_cat_to_onehot);
     setter!(/// Set the number of trees grown per output per round (`num_parallel_tree`).
         num_parallel_tree: usize => params.num_parallel_tree);
     setter!(/// Set the row subsampling method (`sampling_method`).
@@ -2025,6 +2035,7 @@ mod tests {
         assert_eq!(p.lambda, 1.0);
         assert_eq!(p.alpha, 0.0);
         assert_eq!(p.max_bin, 256);
+        assert_eq!(p.max_cat_to_onehot, u32::MAX);
         assert_eq!(p.booster, BoosterKind::GbTree);
         assert_eq!(p.grow_policy, GrowPolicy::DepthWise);
         assert!(p.base_score.is_none());
@@ -2058,6 +2069,7 @@ mod tests {
             ("subsample", b().subsample(1.5)),
             ("lambda", b().lambda(-1.0)),
             ("max_bin", b().max_bin(1)),
+            ("max_cat_to_onehot", b().max_cat_to_onehot(0)),
             (
                 "max_delta_step",
                 b().max_delta_step(MaxDeltaStep::Bounded(-1.0)),
@@ -2139,9 +2151,7 @@ mod tests {
         assert_eq!(rejected(b().max_depth(4).max_depth(0)), Some("max_depth"));
     }
 
-    /// XGBoost injects `max_delta_step = 0.7` for `count:poisson` only when
-    /// the user did not set it; an explicit `0` (`Unbounded`) disables the
-    /// constraint, and a bound replaces the default.
+    /// XGBoost 3.5 removed the Poisson-specific bound.
     #[test]
     fn poisson_delta_step_default_respects_explicit_zero() {
         let poisson = |step| {
@@ -2152,7 +2162,7 @@ mod tests {
                 .unwrap()
                 .effective_max_delta_step()
         };
-        assert_eq!(poisson(MaxDeltaStep::ObjectiveDefault), 0.7);
+        assert_eq!(poisson(MaxDeltaStep::ObjectiveDefault), 0.0);
         assert_eq!(poisson(MaxDeltaStep::Unbounded), 0.0);
         assert_eq!(poisson(MaxDeltaStep::Bounded(0.3)), 0.3);
         assert_eq!(TrainingParams::default().effective_max_delta_step(), 0.0);

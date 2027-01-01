@@ -12,7 +12,7 @@ use document::{model_from_value, model_to_value, xgboost_typed_array};
 /// The result is a pretty-printed JSON string equivalent to what
 /// `xgboost.Booster.save_model("m.json")` produces for a `gbtree` model
 /// (including DART tree weights as `weight_drop`), and is accepted by
-/// [`import_xgboost_json`] as well as upstream XGBoost 3.4.2. See the module
+/// [`import_xgboost_json`] as well as upstream XGBoost 3.5.0. See the module
 /// docs (above) for the `base_score` space convention.
 ///
 /// # Errors
@@ -29,7 +29,7 @@ pub fn export_xgboost_json(model: &BoostedModel) -> Result<String> {
 /// The bytes hold the same document as [`export_xgboost_json`], encoded the
 /// way `xgboost.Booster.save_model("m.ubj")` encodes it (typed tree arrays;
 /// see [UBJSON encoding](self#ubjson-encoding)). They are accepted by
-/// [`import_xgboost_ubjson`] and upstream XGBoost 3.4.2.
+/// [`import_xgboost_ubjson`] and upstream XGBoost 3.5.0.
 ///
 /// # Errors
 ///
@@ -40,7 +40,7 @@ pub fn export_xgboost_ubjson(model: &BoostedModel) -> Result<Vec<u8>> {
 
 /// Parse an XGBoost JSON model document into a [`BoostedModel`].
 ///
-/// Accepts `gbtree` boosters, including XGBoost 3.4.1's DART layout
+/// Accepts `gbtree` boosters, including XGBoost's DART layout
 /// (`gbtree` plus `model.weight_drop`). Other booster kinds produce a
 /// [`HessboostError::ModelFormat`]. See the module docs (above) for details and
 /// the `base_score` space convention.

@@ -40,16 +40,10 @@ impl PseudoHuber {
     ///
     /// # Errors
     ///
-    /// `huber_slope` is not finite and positive, or its square is not
-    /// positive and finite in the `f32` the loss computes in.
+    /// `huber_slope` is not finite and positive, including after rounding to `f32`.
     pub fn new(slope: f64) -> Result<Self> {
         positive("huber_slope", slope)?;
-        let square = (slope as f32) * (slope as f32);
-        ensure(
-            "huber_slope",
-            square.is_finite() && square > 0.0,
-            format!("squared slope must stay positive and finite in f32, got {slope}"),
-        )?;
+        narrows("huber_slope", slope, true)?;
         Ok(PseudoHuber { slope })
     }
 
@@ -292,17 +286,16 @@ impl Default for Aft {
     }
 }
 
-/// The parameter of XGBoost's `RegLossObj` objectives
-/// (`reg:squarederror`, `reg:gamma`, `reg:logistic`, `binary:logistic`,
-/// `binary:logitraw`): the positive-label weight `scale_pos_weight`
-/// (XGBoost's `reg_loss_param`), default `1`.
+/// The positive-label weight `scale_pos_weight`, default `1`. XGBoost 3.5
+/// uses it for `reg:logistic`, `binary:logistic` and `binary:logitraw`.
+/// hessboost also supports it for `reg:squarederror` and `reg:gamma` for
+/// compatibility with earlier releases.
 ///
 /// The gradient and Hessian of every row labeled exactly `1` (every cell of
 /// a label matrix) are multiplied by it on top of the sample weight, in
-/// `f32` as XGBoost's `GetGradient` does; to balance imbalanced classes, or
-/// to reweight the rows at `1` of a regression. Away from `1` an estimated
-/// intercept is one Newton step on these reweighted gradients (XGBoost's
-/// `FitIntercept`) instead of the (weighted) label mean.
+/// `f32`. The logistic intercept is the logit of the reweighted label
+/// mean. Squared error uses that mean directly. Gamma with a non-unit
+/// weight takes a single step using the reweighted gradient and curvature.
 ///
 /// ```
 /// use hessboost::objective::{Objective, RegLoss};
@@ -433,7 +426,7 @@ mod tests {
     /// leave their range once narrowed to the `f32` the losses compute in.
     #[test]
     fn constructors_refuse_out_of_range_values_by_xgboost_name() {
-        for slope in [0.0, -1.0, f64::NAN, 2e19, 1e-30] {
+        for slope in [0.0, -1.0, f64::NAN, 1e39, 1e-50] {
             assert_eq!(
                 refused(&PseudoHuber::new(slope)),
                 Some("huber_slope"),

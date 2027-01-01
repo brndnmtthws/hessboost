@@ -1008,10 +1008,10 @@ fn bench_train_variants(c: &mut Criterion) {
                 ]),
             &data,
         ),
-        ("categorical", base(), &categorical),
+        ("categorical", base().max_cat_to_onehot(4), &categorical),
         (
             "exact_categorical",
-            base().tree_method(TreeMethod::Exact),
+            base().tree_method(TreeMethod::Exact).max_cat_to_onehot(4),
             &categorical,
         ),
         (
@@ -1460,6 +1460,7 @@ fn bench_cuda(c: &mut Criterion) {
             for (engine, device) in [("cpu", Device::Cpu), ("cuda", Device::Cuda { ordinal: 0 })] {
                 let params = base_hist_params()
                     .grow_policy(policy)
+                    .max_cat_to_onehot(4)
                     .max_leaves(64)
                     .device(device)
                     .build()

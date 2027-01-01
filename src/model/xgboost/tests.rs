@@ -320,6 +320,65 @@ fn import_multiclass_vector_intercept_offsets_each_class() {
 }
 
 #[test]
+fn poisson_intercept_floor_and_bound_follow_file_generation() {
+    let mut doc = hand_stump();
+    model_param(&mut doc)["base_score"] = json!("[1e-9]");
+    doc["learner"]["objective"] = json!({"name": "count:poisson"});
+    let old = import_doc(&doc).unwrap();
+    assert_eq!(old.base_score(), 1e-9f32.ln());
+    assert_eq!(old.max_delta_step(), 0.7);
+    doc["version"] = json!([3, 5, 0]);
+    let new = import_doc(&doc).unwrap();
+    assert_eq!(new.base_score(), 1e-6f32.ln());
+    assert_eq!(new.max_delta_step(), 0.0);
+    assert_eq!(
+        model_to_value(&new).unwrap()["learner"]["objective"],
+        doc["learner"]["objective"]
+    );
+}
+
+#[test]
+fn legacy_log_intercepts_export_only_when_representable() {
+    let d = DMatrix::from_dense(&[0.0, 1.0], 2, 1).unwrap();
+    for name in ["count:poisson", "reg:tweedie", "survival:cox"] {
+        let mut doc = hand_stump();
+        doc["learner"]["objective"] = json!({"name": name});
+        for format in [ModelFormat::XgboostJson, ModelFormat::XgboostUbjson] {
+            for score in ["[1e-9]", "[1e-6]"] {
+                model_param(&mut doc)["base_score"] = json!(score);
+                let bytes = match format {
+                    ModelFormat::XgboostJson => serde_json::to_vec(&doc).unwrap(),
+                    _ => ubjson::encode(&doc, &xgboost_typed_array).unwrap(),
+                };
+                let model = BoostedModel::decode(&bytes, format).unwrap();
+                let expected = model.predict_margin(&d, ..).unwrap();
+                let formats = if score == "[1e-9]" {
+                    assert_eq!(model.base_score(), 1e-9f32.ln());
+                    assert_format_error(model.encode(format), name);
+                    &[ModelFormat::Binary, ModelFormat::Json][..]
+                } else {
+                    assert_eq!(model.base_score(), 1e-6f32.ln());
+                    &[format][..]
+                };
+                for &output in formats {
+                    let bytes = model.encode(output).unwrap();
+                    let restored = BoostedModel::decode(&bytes, output).unwrap();
+                    assert_eq!(restored.predict_margin(&d, ..).unwrap(), expected, "{name}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn unsupported_log1p_link_is_not_imported_as_raw_margins() {
+    let mut doc = hand_stump();
+    doc["version"] = json!([3, 5, 0]);
+    doc["learner"]["objective"] = json!({"name": "reg:squaredlog1perror"});
+    assert_format_error(import_doc(&doc), "unsupported log1p link");
+}
+
+#[test]
 fn malformed_base_score_is_rejected() {
     for bad in ["0.5", "[0.1,0.2]", "[a]", "[]", "[0.1,0.2,0.3,0.4]"] {
         assert_format_error(import_doc(&three_class(bad)), bad);
@@ -634,7 +693,7 @@ fn export_refuses_num_class_beside_several_outputs() {
 fn export_writes_xgboost_3_learner_params() {
     let (model, _) = reg_model();
     let (_, json) = export_json_document(&model);
-    assert_eq!(json["version"], json!([3, 4, 2]));
+    assert_eq!(json["version"], json!([3, 5, 0]));
     let lmp = &json["learner"]["learner_model_param"];
     assert_eq!(lmp["boost_from_average"], "0");
     assert_eq!(lmp["num_target"], "1");
@@ -642,7 +701,7 @@ fn export_writes_xgboost_3_learner_params() {
     assert_eq!(lmp["base_score"], expected);
     assert_eq!(
         json["learner"]["objective"],
-        json!({"name": "reg:squarederror", "reg_loss_param": {"scale_pos_weight": "1"}})
+        json!({"name": "reg:squarederror"})
     );
     assert!(
         json["learner"]["gradient_booster"]["model"]

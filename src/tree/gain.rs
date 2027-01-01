@@ -76,9 +76,6 @@ impl RegParams {
     ///
     /// XGBoost stores these as `float`, so every value is rounded to `f32`
     /// first: `lambda = 0.1` then means the same number on both sides.
-    /// `max_delta_step` is the effective value: XGBoost's learner injects `0.7`
-    /// for `count:poisson` only when the parameter was not supplied, so an
-    /// explicit `0` stays unconstrained.
     pub fn from_params(p: &TrainingParams) -> Self {
         RegParams {
             lambda: f64::from(p.lambda as f32),

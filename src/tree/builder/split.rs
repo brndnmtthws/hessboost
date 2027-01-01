@@ -10,28 +10,57 @@ use std::cell::RefCell;
 use std::ops::Range;
 
 use super::groups::LegalCuts;
-use super::shared::{apply_bounds, xgb_gain_given_weight, xgb_weight};
+use super::shared::{apply_bounds, hist_gain, xgb_gain_given_weight, xgb_weight};
 use super::{Children, Score, SplitPos, children_valid};
 use crate::tree::constraints::{Bounds, calc_weight_bounded, gain_at_weight, satisfies};
 use crate::tree::gain::{GradStats, RegParams, calc_gain};
 
+/// The parent baseline and the arithmetic used to score its children.
+/// Since 3.5, hist and approx use the vector evaluator even for one
+/// target, rounding only the final loss change to `f32`.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum ParentGain {
+    Exact(f32),
+    Hist(f64),
+    Constrained(f64),
+}
+
+impl ParentGain {
+    pub(super) fn value(self) -> f64 {
+        match self {
+            Self::Exact(g) => f64::from(g),
+            Self::Hist(g) | Self::Constrained(g) => g,
+        }
+    }
+
+    /// XGBoost `ThresholdLossChange`: discard gains within the parent's
+    /// rounding error. The exact updater stores its parent in `float`.
+    pub(super) fn tolerance(self) -> f64 {
+        match self {
+            Self::Exact(g) => f64::from(g.abs() * f32::EPSILON),
+            Self::Hist(g) | Self::Constrained(g) => g.abs() * f64::EPSILON,
+        }
+    }
+}
+
 /// Everything a candidate's score depends on besides its children: the
-/// regularization, the node's `root_gain` baseline ([`xgb_node_gain`](super::shared::xgb_node_gain)) and
+/// regularization, the node's [`ParentGain`] baseline and
 /// monotone bounds, and the candidate feature's monotone direction.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct SplitScorer<'a> {
     pub(super) reg: &'a RegParams,
-    pub(super) root_gain: f32,
+    pub(super) root_gain: ParentGain,
     pub(super) bounds: Bounds,
     pub(super) dir: i8,
 }
 
 impl SplitScorer<'_> {
-    /// XGBoost's scalar `SplitEvaluator::CalcSplitGain` minus the parent's
+    /// XGBoost's `SplitEvaluator::CalcSplitGain` minus the parent's
     /// `root_gain`, i.e. the `loss_chg` a candidate is compared and stored
     /// with. Returns `None` when the split is invalid (a child without
     /// positive Hessian or below `min_child_weight`) or violates the monotone
-    /// direction, and otherwise the `f32` loss change plus both bounded child
+    /// direction (including equal weights in constrained histogram search),
+    /// and otherwise the `f32` loss change plus both bounded child
     /// weights.
     #[inline]
     pub(super) fn loss_chg(&self, left: GradStats, right: GradStats) -> Option<Score<f32>> {
@@ -44,12 +73,25 @@ impl SplitScorer<'_> {
         if !satisfies(self.dir, f64::from(wl), f64::from(wr)) {
             return None;
         }
-        // Upstream's scalar `CalcGainGivenWeight` returns `float`: each child's
-        // score is rounded before the two are added in `f32`.
-        let gain = xgb_gain_given_weight(left, reg, wl) as f32
-            + xgb_gain_given_weight(right, reg, wr) as f32;
+        let loss_chg = match self.root_gain {
+            ParentGain::Hist(parent) => {
+                (hist_gain(reg, left) + hist_gain(reg, right) - parent) as f32
+            }
+            ParentGain::Constrained(parent) => {
+                if wl == wr {
+                    return None;
+                }
+                (xgb_gain_given_weight(left, reg, wl) + xgb_gain_given_weight(right, reg, wr)
+                    - parent) as f32
+            }
+            ParentGain::Exact(parent) => {
+                xgb_gain_given_weight(left, reg, wl) as f32
+                    + xgb_gain_given_weight(right, reg, wr) as f32
+                    - parent
+            }
+        };
         Some(Score {
-            loss_chg: gain - self.root_gain,
+            loss_chg,
             w_left: wl,
             w_right: wr,
         })
@@ -131,8 +173,23 @@ impl SplitScorer<'_> {
                 -1 => f64::from(wl) >= f64::from(wr),
                 _ => true,
             };
-            let chg = (gain(lg, lh, wl) as f32 + gain(rg, rh, wr) as f32) - root_gain;
-            loss[i] = if valid && monotone {
+            let chg = match root_gain {
+                ParentGain::Hist(parent) => {
+                    (hist_gain(self.reg, GradStats::new(lg, lh))
+                        + hist_gain(self.reg, GradStats::new(rg, rh))
+                        - parent) as f32
+                }
+                ParentGain::Constrained(parent) => {
+                    (gain(lg, lh, wl) + gain(rg, rh, wr) - parent) as f32
+                }
+                ParentGain::Exact(parent) => {
+                    (gain(lg, lh, wl) as f32 + gain(rg, rh, wr) as f32) - parent
+                }
+            };
+            loss[i] = if valid
+                && monotone
+                && (!matches!(root_gain, ParentGain::Constrained(_)) || wl != wr)
+            {
                 chg
             } else {
                 f32::NEG_INFINITY
@@ -145,16 +202,19 @@ impl SplitScorer<'_> {
     /// `alpha` (whose soft threshold can cancel in the exact gain) or
     /// `max_delta_step`, and `H + λ >= 1e-3` for every valid child (`H >=
     /// min_child_weight`), so both scorers overflow only for large gains.
+    /// The prefilter cannot detect equal rounded child weights, which
+    /// constrained hist rejects even on a feature with direction zero.
     #[inline]
     pub(super) fn approx_exact(&self) -> bool {
         let reg = self.reg;
-        self.dir == 0
+        !matches!(self.root_gain, ParentGain::Constrained(_))
+            && self.dir == 0
             && self.bounds.lower == f64::NEG_INFINITY
             && self.bounds.upper == f64::INFINITY
             && reg.alpha == 0.0
             && reg.max_delta_step == 0.0
             && reg.lambda + reg.min_child_weight >= 1e-3
-            && self.root_gain.is_finite()
+            && (self.root_gain.value() as f32).is_finite()
     }
 
     /// [`Screen::cannot_beat`] of this node: `false` whenever
@@ -173,7 +233,7 @@ impl SplitScorer<'_> {
     pub(super) fn screen(&self) -> Option<Screen> {
         self.approx_exact().then(|| Screen {
             lambda: self.reg.lambda,
-            root: f64::from(self.root_gain),
+            root: self.root_gain.value(),
         })
     }
 }
@@ -307,7 +367,7 @@ impl SplitScorer<'_> {
             min_child_weight,
             ..
         } = *self.reg;
-        let root_gain = self.root_gain;
+        let root_gain = self.root_gain.value() as f32;
         let gain = |g: f64, h: f64| -> f32 {
             let g = g as f32;
             g * (g / (h + lambda) as f32)
@@ -352,7 +412,7 @@ impl SplitScorer<'_> {
         if left.hess < reg.min_child_weight || right.hess < reg.min_child_weight {
             return None;
         }
-        let parent = f64::from(self.root_gain);
+        let parent = self.root_gain.value();
         if constrained {
             let wl = calc_weight_bounded(left, reg, self.bounds);
             let wr = calc_weight_bounded(right, reg, self.bounds);
@@ -593,10 +653,11 @@ const FILTER_RUN: usize = 16;
 ///   of the gain (`εU + τ`); with the sum and the `root_gain` subtraction,
 ///   the exact score is within `4ε(U + |root|) + (D_l + D_r + 2)τ` of `U -
 ///   root_gain`.
+///   The histogram closed form has only the final conversion.
 /// - Approximation: per child two conversions, the quotient and the product
 ///   (`5εU`, plus `τ` from the product; a quotient's `τ` is scaled by `|G| <
 ///   D · 2^-126`, and a subnormal `G` leaves `U` and the product below
-///   `2^-240`), then the sum and the subtraction: within `7ε(U + |root|) +
+///   `2^-240`), then the sum, parent conversion and subtraction: within `7ε(U + |root|) +
 ///   2τ`.
 ///
 /// The relative parts total under `11ε ≈ 2^-20.5` and the absolute ones
@@ -817,7 +878,7 @@ fn scan_filtered_rest(
     if max == f32::NEG_INFINITY {
         return Some(NumericScan::Empty);
     }
-    let root = f64::from(scorer.root_gain);
+    let root = scorer.root_gain.value();
     // `gain(left) + gain(right) + |root_gain|` of the largest candidate,
     // which bounds every candidate's relative error.
     let scale = (f64::from(max) + root + root.abs()).max(0.0);
@@ -1120,7 +1181,15 @@ mod tests {
             let dir = [0, 0, 0, 1, -1][rng.range(0..5)];
             let scorer = SplitScorer {
                 reg: &reg,
-                root_gain: xgb_node_gain(total, &reg, Bounds::default()),
+                root_gain: if dir == 0 {
+                    ParentGain::Hist(hist_gain(&reg, total))
+                } else {
+                    ParentGain::Constrained(xgb_gain_given_weight(
+                        total,
+                        &reg,
+                        xgb_weight(total, &reg, Bounds::default()),
+                    ))
+                },
                 bounds: Bounds::default(),
                 dir,
             };
@@ -1165,7 +1234,7 @@ mod tests {
             };
             let scorer = SplitScorer {
                 reg: &reg,
-                root_gain: xgb_node_gain(total, &reg, Bounds::default()),
+                root_gain: ParentGain::Hist(hist_gain(&reg, total)),
                 bounds: Bounds::default(),
                 dir: 0,
             };
@@ -1208,7 +1277,7 @@ mod tests {
         let (bins, total, reg) = subnormal_weight_square_bins();
         let scorer = SplitScorer {
             reg: &reg,
-            root_gain: xgb_node_gain(total, &reg, Bounds::default()),
+            root_gain: ParentGain::Exact(xgb_node_gain(total, &reg, Bounds::default())),
             bounds: Bounds::default(),
             dir: 0,
         };
@@ -1227,7 +1296,7 @@ mod tests {
         let (bins, total, reg) = subnormal_weight_square_bins();
         let scorer = SplitScorer {
             reg: &reg,
-            root_gain: xgb_node_gain(total, &reg, Bounds::default()),
+            root_gain: ParentGain::Exact(xgb_node_gain(total, &reg, Bounds::default())),
             bounds: Bounds::default(),
             dir: 0,
         };
@@ -1263,7 +1332,7 @@ mod tests {
             };
             let scorer = SplitScorer {
                 reg: &reg,
-                root_gain: xgb_node_gain(total, &reg, Bounds::default()),
+                root_gain: ParentGain::Exact(xgb_node_gain(total, &reg, Bounds::default())),
                 bounds: Bounds::default(),
                 dir: 0,
             };
@@ -1320,7 +1389,7 @@ mod tests {
             };
             let scorer = SplitScorer {
                 reg: &reg,
-                root_gain: xgb_node_gain(total, &reg, Bounds::default()),
+                root_gain: ParentGain::Exact(xgb_node_gain(total, &reg, Bounds::default())),
                 bounds: Bounds::default(),
                 dir: 0,
             };
@@ -1382,7 +1451,7 @@ mod tests {
             };
             let scorer = SplitScorer {
                 reg: &reg,
-                root_gain: xgb_node_gain(total, &reg, Bounds::default()),
+                root_gain: ParentGain::Exact(xgb_node_gain(total, &reg, Bounds::default())),
                 bounds: Bounds::default(),
                 dir: 0,
             };

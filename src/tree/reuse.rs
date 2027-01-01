@@ -299,6 +299,7 @@ mod tests {
 
     fn stump_params(iota: f64, xi: f64) -> TrainingParams {
         TrainingParams::builder()
+            .max_cat_to_onehot(4)
             .max_depth(1)
             .lambda(0.0)
             .min_child_weight(0.0)

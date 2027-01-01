@@ -261,7 +261,11 @@ fn json_documents_may_omit_defaults() {
         ("reg:squarederror", base().build().unwrap(), matrix(1)),
         (
             "count:poisson",
-            base().objective(Objective::Poisson).build().unwrap(),
+            base()
+                .objective(Objective::Poisson)
+                .max_delta_step(hessboost::config::MaxDeltaStep::Bounded(0.7))
+                .build()
+                .unwrap(),
             labeled_dense(&x, COLS, &counts),
         ),
         (

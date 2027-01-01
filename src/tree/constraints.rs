@@ -12,12 +12,13 @@ use crate::tree::gain::{GradStats, RegParams, calc_weight, threshold_l1};
 #[derive(Debug, Clone, Default)]
 pub struct MonotoneConstraints {
     dirs: Vec<i8>,
+    active: bool,
 }
 
 impl MonotoneConstraints {
     /// Build from the parameter list (empty ⇒ no constraints).
     pub fn from_params(list: &[Monotone]) -> Self {
-        let dirs = list
+        let dirs: Vec<_> = list
             .iter()
             .map(|m| match m {
                 Monotone::Increasing => 1,
@@ -25,12 +26,13 @@ impl MonotoneConstraints {
                 Monotone::None => 0,
             })
             .collect();
-        MonotoneConstraints { dirs }
+        let active = dirs.iter().any(|&d| d != 0);
+        MonotoneConstraints { dirs, active }
     }
 
     /// Whether any feature is constrained.
     pub fn is_active(&self) -> bool {
-        self.dirs.iter().any(|&d| d != 0)
+        self.active
     }
 
     /// Direction for a feature (`0` when unconstrained or out of range).

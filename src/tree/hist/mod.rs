@@ -299,13 +299,15 @@ pub trait RowEngine: Sync {
 pub type HistSlot = u32;
 
 /// One node's split search on the device: its histogram's slot, statistics,
-/// `root_gain` and monotone bounds (as the scorer uses them, in `f32`), and
+/// `root_gain`, monotone bounds and categorical split threshold, and
 /// the features to scan, each with its monotone direction.
 #[derive(Debug, Clone, Copy)]
 pub struct ScanRequest<'a> {
     pub slot: HistSlot,
     pub total: GradStats,
-    pub root_gain: f32,
+    pub root_gain: f64,
+    pub constrained: bool,
+    pub max_cat_to_onehot: u32,
     pub lower: f32,
     pub upper: f32,
     pub features: &'a [(u32, i8)],

@@ -1,8 +1,8 @@
 //! Classification objectives.
 
 use super::{
-    GradPair, Loss, MIN_HESS, OutputDomain, check_base_score_domain, check_label_domain,
-    newton_intercepts, weighted_label_mean,
+    GradPair, Loss, MIN_HESS, OutputDomain, SquaredError, check_base_score_domain,
+    check_label_domain, weighted_label_mean,
 };
 use crate::K_RT_EPS_F32;
 use crate::data::MetaInfo;
@@ -54,8 +54,7 @@ impl LogisticLoss {
 
     /// `binary:logitraw` with the given positive-class weight: the same loss,
     /// but predictions (and the stored `base_score`) stay raw margins, as in
-    /// XGBoost's `LogisticRaw`. Its unweighted-positive intercept is the
-    /// plain label mean, taken as a margin.
+    /// XGBoost's `LogisticRaw`. Its estimated intercept is a logit.
     pub fn raw(scale_pos_weight: f32) -> Self {
         LogisticLoss {
             scale_pos_weight,
@@ -63,14 +62,9 @@ impl LogisticLoss {
         }
     }
 
-    /// The link of one prediction-space value (XGBoost `ProbToMargin`):
-    /// the identity for `binary:logitraw`, otherwise
-    /// `LogisticRegression::ProbToMargin`, which bounds the probability away
+    /// XGBoost's `LogisticProbToMargin` bounds the probability away
     /// from the asymptotes, then takes `Logit(p) = -ln(1/p - 1)` in `f32`.
-    fn link(self, p: f32) -> f32 {
-        if self.variant == LogisticVariant::Raw {
-            return p;
-        }
+    fn logit(p: f32) -> f32 {
         let p = p.clamp(K_RT_EPS_F32, 1.0 - K_RT_EPS_F32);
         -(1.0 / p - 1.0).ln()
     }
@@ -130,19 +124,18 @@ impl Loss for LogisticLoss {
     }
 
     fn base_margins_info(&self, info: &MetaInfo) -> Vec<f32> {
-        // XGBoost `RegLossObj::InitEstimation`: the (weighted) positive rate
-        // through the link (the logit; the identity for `binary:logitraw`),
-        // unless `scale_pos_weight` is in play, in which case the reweighted
-        // loss needs the Newton step.
-        if (self.scale_pos_weight - 1.0).abs() > K_RT_EPS_F32 {
-            return newton_intercepts(self, info);
-        }
-        vec![self.link(weighted_label_mean(info.label_values(), info.weights))]
+        // LogisticIntercept fits (-label * weight, weight), exactly the
+        // squared-error stump at zero. Even logitraw estimates a logit.
+        let mut mean = SquaredError::new(self.scale_pos_weight).base_margins_info(info);
+        mean[0] = Self::logit(mean[0]);
+        mean
     }
 
     fn probs_to_margins(&self, scores: &mut [f32]) {
-        for s in scores {
-            *s = self.link(*s);
+        if self.variant != LogisticVariant::Raw {
+            for s in scores {
+                *s = Self::logit(*s);
+            }
         }
     }
 
@@ -184,10 +177,8 @@ impl Loss for LogisticLoss {
 /// `HingeObj`. With `z = 2y − 1` (computed in `f64`), a margin `m` with
 /// `m·z < 1` gets gradient `−z·w` and Hessian `w`; otherwise the gradient is
 /// `0` and the Hessian the smallest positive normal `f32` (unweighted).
-/// Predictions are `1` when the margin is positive and `0` otherwise; the
-/// intercept is the trait's default Newton step passed through that
-/// threshold (XGBoost `FitIntercept`), so it is `0` or `1`. Labels are not
-/// validated (upstream expects `{0, 1}` but does not check).
+/// Predictions are `1` when the margin is positive and `0` otherwise.
+/// The intercept is the majority class's signed margin, zero for a tie.
 #[derive(Debug, Clone, Copy, Default)]
 #[non_exhaustive]
 pub struct Hinge;
@@ -223,6 +214,19 @@ impl Loss for Hinge {
     fn margins_to_probs(&self, _margins: &mut [f32]) {
         // XGBoost's hinge `ProbToMargin` is the identity: its stored
         // `base_score` is the margin itself, not the thresholded prediction.
+    }
+
+    fn base_margins_info(&self, info: &MetaInfo) -> Vec<f32> {
+        let rate = weighted_label_mean(info.label_values(), info.weights);
+        vec![if rate == 0.5 {
+            0.0
+        } else {
+            (rate - 0.5).signum()
+        }]
+    }
+
+    fn validate_info(&self, info: &MetaInfo) -> Result<()> {
+        check_label_domain(info, |y| y != 0.0 && y != 1.0)
     }
 
     fn default_metric(&self) -> EvalMetric {
@@ -291,16 +295,21 @@ mod tests {
         assert!(scores[0].is_finite());
     }
 
-    /// `binary:logitraw` shares the logistic gradient but keeps margins raw:
-    /// the identity transform, and an intercept that is the label mean itself
-    /// (XGBoost stores the mean as the margin, not its logit).
+    /// `binary:logitraw` shares the logistic intercept and keeps margins raw.
     #[test]
-    fn logitraw_keeps_margins_and_uses_mean_intercept() {
+    fn logitraw_keeps_margins_and_estimates_logit() {
         let raw = LogisticLoss::raw(1.0);
         let mut values = [-3.0f32, 0.5];
         raw.pred_transform(&mut values);
         assert_eq!(values, [-3.0, 0.5]);
-        assert_eq!(base_margins(&raw, &[1.0, 0.0, 0.0, 0.0], None), vec![0.25]);
+        assert_eq!(
+            base_margins(&raw, &[1.0, 0.0, 0.0, 0.0], None),
+            vec![-3f32.ln()]
+        );
+        assert_eq!(
+            base_margins(&LogisticLoss::new(3.0), &[1.0, 0.0], None),
+            vec![LogisticLoss::logit(0.75)]
+        );
         let (preds, labels) = ([0.3, -1.2], [1.0, 0.0]);
         assert_eq!(
             gradient_pairs(&raw, &preds, &labels, None),
@@ -328,15 +337,19 @@ mod tests {
         assert_eq!(p, [0.0, 1.0, 0.0]);
     }
 
-    /// The hinge intercept is the Newton step thresholded to a class
-    /// (XGBoost `FitIntercept` applies `PredTransform`), and exporting it
-    /// keeps the margin because hinge's `ProbToMargin` is the identity.
     #[test]
-    fn hinge_intercept_is_thresholded_newton_step() {
+    fn hinge_intercept_is_signed_majority() {
         let obj = Hinge;
-        // Step = -Σg/Σh = (3 - 1)/4 = 0.5 > 0 -> 1.
         assert_eq!(base_margins(&obj, &[1.0, 1.0, 1.0, 0.0], None), vec![1.0]);
-        assert_eq!(base_margins(&obj, &[0.0, 0.0, 1.0], None), vec![0.0]);
+        assert_eq!(base_margins(&obj, &[0.0, 0.0, 1.0], None), vec![-1.0]);
+        assert_eq!(
+            base_margins(&obj, &[0.0, 0.0, 1.0], Some(&[1.0, 1.0, 2.0])),
+            vec![0.0]
+        );
+        assert!(
+            obj.validate_info(&MetaInfo::new(&[0.5], None, None))
+                .is_err()
+        );
         let mut stored = [0.5f32];
         obj.margins_to_probs(&mut stored);
         assert_eq!(stored, [0.5]);

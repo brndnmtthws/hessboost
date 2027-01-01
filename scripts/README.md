@@ -134,20 +134,20 @@ from the developer machine's workloads, not from all possible cloud noise.
 
 ## Parity fixtures
 
-`gen_fixtures.py` trains **real XGBoost 3.4.2** (single thread) on deterministic
+`gen_fixtures.py` trains **real XGBoost 3.5.0** (single thread) on deterministic
 synthetic datasets, one case per supported feature (tree methods, missing values,
 constraints, every objective — including `reg:logistic`, the `reg:linear`
 alias, the alpha-list objectives with one and three alphas (list-valued
 `quantile_alpha` / `expectile_alpha` params), and the survival objectives
-with censored and tied times — sample weights, `scale_pos_weight` on every
-objective XGBoost reads it in (`binary:logistic`, `binary:logitraw`,
-`reg:logistic`, `reg:squarederror`, `reg:linear`, `reg:gamma`: the
-`*_spw*` cases, whose regression labels are exactly 1 on about a third of
-the rows), ranking groups, gblinear, DART, intercept estimation, row/column
+with censored and tied times — sample weights, `scale_pos_weight` on
+`binary:logistic`, `binary:logitraw` and `reg:logistic`, ranking groups,
+gblinear, DART, intercept estimation, row/column
 sampling including `sampling_method=gradient_based` and DMatrix
 `feature_weights`, multi-target
 label matrices, per-round metric oracles for `rmsle`, `mape`, `mphe`,
-`pre`/`pre@k`, the survival metrics and each objective's default metric,
+`pre`/`pre@k`, `ndcg`, `map`/`map@k`, `poisson-nloglik`, `gamma-deviance`,
+`gamma-nloglik`, `tweedie-nloglik` (including power 1), survival metrics
+and objective defaults,
 continued training, `process_type=update`, `num_parallel_tree` forests,
 `iteration_range` and slicing), and writes each case to
 `../fixtures/<name>.json`: data, the exact `xgb.train` parameter dict,
@@ -162,12 +162,16 @@ named by the `xgb_model_ubj` field. Case names say what they vary: `exact_` /
 `base_score` so the intercept is estimated. `weighted` cases carry
 `weights`, ranking cases `group_sizes` / `test_group_sizes`, and categorical
 cases (two integer-coded categorical columns) `feature_types`;
-`categorical_missing_reg_d6` (6 and 80 categories with missing values, so the
-forward and backward partition scans differ and `max_cat_threshold` binds)
-and `categorical_onehot_reg_d6` (3 and 2 categories, one-hot splits) cover
-the categorical split search. `n_targets`
+`categorical_missing_reg_d6` (6 and 80 categories with missing values) and
+`categorical_onehot_reg_d6` (3 and 2 categories) cover the one-hot default.
+`categorical_partition_missing_d6` and `mot_reg3_partition_d6` set
+`max_cat_to_onehot=4` for ordered partitions, including a feature where
+`max_cat_threshold` binds. The regression `*_spw*` cases keep their original
+names and seeds. XGBoost 3.5 ignores `scale_pos_weight` for these objectives,
+so `weight_ones` applies the multiplier to the training row weights on both
+sides when any label in the row is 1. `n_targets`
 gives the label columns: the `multi_*` cases (3-target `reg:squarederror`
-on hist and exact and with `scale_pos_weight`, multi-label
+on hist and exact and with row weights, multi-label
 `binary:logistic` with and without `scale_pos_weight`, weighted 2-target
 `reg:pseudohubererror` and
 `reg:absoluteerror`) store `y_train`/`y_test` row-major `[row][target]`, and
@@ -266,9 +270,8 @@ uv run --with-requirements scripts/requirements-xgboost.txt python scripts/check
 ```
 
 Fixtures are not checked in; CI regenerates them (`.github/workflows/ci.yml`,
-job `parity`). The generator refuses any XGBoost version other than 3.4.2, pinned in
-`requirements-xgboost.txt` (a source build: 3.4.2 has no PyPI wheel; CI
-caches the built wheel in uv's cache).
+job `parity`). The generator refuses any XGBoost version other than 3.5.0, pinned in
+`requirements-xgboost.txt` (`xgboost-cpu` wheels, `xgboost` on macOS).
 
 Fixture generators share deterministic seed, dtype-explicit JSON-float, dense-array, and compact JSON-writing helpers in `_fixture_common.py`; each keeps its own case matrices and data distributions. `gen_lightgbm_fixtures.py --test-data` is parsed as a command-line option and regenerates the checked-in small models under `tests/data/`.
 
@@ -350,7 +353,7 @@ checks model quality alongside timing.
 
 ```sh
 cargo build --release --example bench_compare
-uv run --with xgboost==3.4.1 --with numpy==2.5.2 python scripts/bench_xgb.py \
+uv run --with-requirements scripts/requirements-xgboost.txt python scripts/bench_xgb.py \
   --hessboost target/release/examples/bench_compare \
   --output /tmp/hessboost-xgb --threads 1 4 16
 ```
@@ -364,23 +367,21 @@ concurrently.
 
 For a quick harness check, add `--rows 512 --rounds 3 --repeats 1`. Use
 `--workloads regression` to select one dataset or `--threads 1` for a
-single-thread comparison. Remove the package version constraints to benchmark
-the latest releases available through `uv`. The output records the versions
-actually used. To compare against the parity pin instead, replace the two
-`--with` options with `--with-requirements scripts/requirements-xgboost.txt`
-(XGBoost 3.4.2, a source build).
+single-thread comparison. Replace `--with-requirements scripts/requirements-xgboost.txt`
+with `--with xgboost --with numpy` to benchmark the latest releases available
+through `uv`. The output records the versions actually used.
 
 `--device cuda` trains both engines on the GPU (Linux with an NVIDIA GPU):
 build the example with `--features cuda`, and use the PyPI `xgboost` wheel
 (built with CUDA 13, so the driver must support CUDA 13), since the parity
-pin is a CPU-only source build. The report records the GPU name, driver, and
+pin on Linux is a CPU-only wheel. The report records the GPU name, driver, and
 ECC mode; the warmup fit absorbs CUDA context creation and hessboost's
 kernel compilation. XGBoost's GPU sketch and gradient quantization give a
 different model than its CPU `hist`, so compare the held-out scores too.
 
 ```sh
 cargo build --release --features cuda --example bench_compare
-uv run --with xgboost==3.4.1 --with numpy==2.5.2 python scripts/bench_xgb.py \
+uv run --with xgboost==3.5.0 --with numpy python scripts/bench_xgb.py \
   --hessboost target/release/examples/bench_compare \
   --output /tmp/hessboost-xgb-cuda --threads 16 --device cuda
 ```

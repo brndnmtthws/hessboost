@@ -19,9 +19,8 @@ use std::sync::Arc;
 /// The learning objective: a built-in XGBoost (or `dist:*`) objective with
 /// its parameters, or a custom [`Loss`]. The variants' XGBoost names are
 /// given by [`Objective::name`]; parameterized variants wrap a parameter
-/// struct that validates on construction. The objectives XGBoost trains
-/// through `RegLossObj` (`reg:squarederror`, `reg:gamma`, and the logistic
-/// ones) carry its `scale_pos_weight` ([`RegLoss`]); the default is
+/// struct that validates on construction. Squared error, Gamma and the
+/// logistic objectives carry `scale_pos_weight` ([`RegLoss`]); the default is
 /// `reg:squarederror` at weight `1`.
 ///
 /// ```
@@ -43,7 +42,7 @@ use std::sync::Arc;
 pub enum Objective {
     /// `reg:squarederror` (XGBoost's alias `reg:linear`): squared error.
     SquaredError(RegLoss),
-    /// `reg:squaredlogerror`: squared log error, labels `> -1`.
+    /// `reg:squaredlogerror`: squared log error, labels `> -1` (deprecated upstream).
     SquaredLogError,
     /// `reg:pseudohubererror`: the pseudo-Huber loss.
     PseudoHuber(PseudoHuber),
@@ -81,7 +80,7 @@ pub enum Objective {
     RegLogistic(RegLoss),
     /// `binary:logistic`: binary classification, predicting probabilities.
     BinaryLogistic(RegLoss),
-    /// `binary:logitraw`: binary classification, predicting margins.
+    /// `binary:logitraw`: binary classification, predicting margins (deprecated upstream).
     BinaryLogitRaw(RegLoss),
     /// `binary:hinge`: the hinge loss, predicting 0 or 1.
     BinaryHinge,
@@ -89,11 +88,9 @@ pub enum Objective {
     Softmax(Multiclass),
     /// `multi:softprob`: multiclass, predicting class probabilities.
     Softprob(Multiclass),
-    /// `count:poisson`: Poisson regression. Its default `max_delta_step`
-    /// is 0.7 (see
-    /// [`TrainingParams::max_delta_step`](crate::config::TrainingParams::max_delta_step)).
+    /// `count:poisson`: Poisson regression with bounded-step curvature.
     Poisson,
-    /// `reg:gamma`: gamma regression with a log link.
+    /// `reg:gamma`: Gamma regression with a log link and `gamma-deviance` evaluation.
     Gamma(RegLoss),
     /// `reg:tweedie`: Tweedie regression with a log link.
     Tweedie(Tweedie),
@@ -202,16 +199,13 @@ pub(crate) enum LeafQuantiles<'a> {
 }
 
 /// What building a loss needs besides the objective: the label columns of
-/// the data, the resolved `max_delta_step`, and, for vector-leaf trees, the
-/// seed of a random `dist:*` split direction.
+/// the data and the seeds for randomized objectives and split directions.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct LossContext<'a> {
     /// Optional per-output loss multipliers for distribution regression.
     pub(crate) exceedance_weight: Option<&'a [f32]>,
     /// Label columns per row.
     pub(crate) n_targets: usize,
-    /// The `max_delta_step` in effect (Poisson's Hessian stabilizer).
-    pub(crate) max_delta_step: f64,
     /// `Some(seed)` when the trees are shared vector-leaf trees
     /// (`multi_strategy = multi_output_tree`), which a `dist:*` objective
     /// grows along one parameter per round.
@@ -427,18 +421,6 @@ impl Objective {
         match self {
             Objective::Dist(dist) => Some(dist.family()),
             _ => None,
-        }
-    }
-
-    /// XGBoost's `max_delta_step` for this objective when none is
-    /// configured: `0.7` for `count:poisson`, which XGBoost's learner
-    /// injects before configuring the objective and tree updater; `0`,
-    /// unconstrained, otherwise.
-    pub(crate) fn default_max_delta_step(&self) -> f64 {
-        if matches!(self, Objective::Poisson) {
-            0.7
-        } else {
-            0.0
         }
     }
 
@@ -691,7 +673,7 @@ impl Objective {
             Objective::BinaryHinge => Box::new(Hinge),
             Objective::Softmax(c) => Box::new(Softmax::new(c.num_class(), false)),
             Objective::Softprob(c) => Box::new(Softmax::new(c.num_class(), true)),
-            Objective::Poisson => Box::new(Poisson::new(context.max_delta_step as f32)),
+            Objective::Poisson => Box::new(Poisson),
             Objective::Gamma(r) => Box::new(Gamma::new(r.scale_pos_weight() as f32)),
             Objective::Tweedie(t) => Box::new(TweedieLoss::new(*t)),
             Objective::RankPairwise(r) => Box::new(LambdaMart::pairwise(r.num_pair_per_sample())),

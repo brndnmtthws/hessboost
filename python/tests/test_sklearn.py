@@ -29,10 +29,6 @@ ZERO_WEIGHTS = (
     "the refusal of all-zero weights says 'at least one weight must be positive', not the "
     "message the check matches"
 )
-SPLIT_CANDIDATES = (
-    "zero-weight rows still place split candidates (as in XGBoost), so a zero-weight row can "
-    "fall on the other side of a threshold than when it is removed"
-)
 
 
 def expected_failures(estimator: Any) -> dict[str, str]:
@@ -41,9 +37,6 @@ def expected_failures(estimator: Any) -> dict[str, str]:
         failures["check_regressor_multioutput"] = (
             "predictions are float32, the precision hessboost (like XGBoost) computes in"
         )
-    if isinstance(estimator, HessboostClassifier):
-        failures["check_sample_weight_equivalence_on_dense_data"] = SPLIT_CANDIDATES
-        failures["check_sample_weight_equivalence_on_sparse_data"] = SPLIT_CANDIDATES
     return failures
 
 

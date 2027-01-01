@@ -29,7 +29,6 @@ pub(super) const FIXED: &[(&str, &str)] = &[
     ("updater", "\"coord_descent\""),
     ("feature_selector", "\"cyclic\""),
     ("lambdarank_pair_method", "\"topk\""),
-    ("max_cat_to_onehot", "4"),
     ("max_cat_threshold", "64"),
     ("verbosity", "0"),
 ];
@@ -152,6 +151,7 @@ flat_params! {
     tree_method: TreeMethod,
     grow_policy: GrowPolicy,
     max_bin: usize,
+    max_cat_to_onehot: u32,
     monotone_constraints: Vec<Monotone>,
     interaction_constraints: Vec<Vec<u32>>,
     num_parallel_tree: usize,

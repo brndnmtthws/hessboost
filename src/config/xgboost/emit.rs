@@ -106,6 +106,7 @@ impl TrainingParams {
             tree_method,
             grow_policy,
             max_bin,
+            max_cat_to_onehot,
             monotone_constraints,
             interaction_constraints,
             num_parallel_tree,
@@ -242,6 +243,7 @@ impl TrainingParams {
         set("tree_method", json(tree_method));
         set("grow_policy", json(grow_policy));
         set("max_bin", json(max_bin));
+        set("max_cat_to_onehot", json(max_cat_to_onehot));
         set("monotone_constraints", json(monotone));
         set("interaction_constraints", json(interaction_constraints));
         set("num_parallel_tree", json(num_parallel_tree));
@@ -333,6 +335,7 @@ impl TrainingParams {
             tree_method,
             grow_policy,
             max_bin,
+            max_cat_to_onehot,
             monotone_constraints,
             interaction_constraints,
             num_parallel_tree,
@@ -408,6 +411,10 @@ impl TrainingParams {
         differs("tree_method", *tree_method == other.tree_method);
         differs("grow_policy", *grow_policy == other.grow_policy);
         differs("max_bin", *max_bin == other.max_bin);
+        differs(
+            "max_cat_to_onehot",
+            *max_cat_to_onehot == other.max_cat_to_onehot,
+        );
         differs(
             "monotone_constraints",
             *monotone_constraints == other.monotone_constraints,

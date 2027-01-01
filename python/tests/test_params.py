@@ -36,7 +36,8 @@ def dtrain() -> DMatrix:
         ({"eta": float("nan")}, r"`eta` must be finite"),
         ({"missing": 0.0}, r"DMatrix\(data, missing=\.\.\.\)"),
         ({"lambdarank_pair_method": "mean"}, r"only implemented as \"topk\""),
-        ({"max_cat_to_onehot": 8}, r"only implemented as 4"),
+        ({"max_cat_to_onehot": 0}, r"max_cat_to_onehot"),
+        ({"max_cat_threshold": 8}, r"only implemented as 64"),
         ({"updater": "coord_descent"}, r"gblinear's updater"),
         ({"verbosity": 1}, r"only implemented as 0"),
         ({"objective": "reg:nonsense"}, r"reg:nonsense"),
@@ -124,8 +125,20 @@ def test_balanced_bagging_params_are_accepted_and_validated() -> None:
         )
 
 
+def test_categorical_split_threshold() -> None:
+    x = np.arange(4, dtype=np.float32).reshape(4, 1)
+    d = DMatrix(x, [0, 1, 0, 1], feature_types=["c"])
+    params = {"max_depth": 1, "eta": 1, "lambda": 0}
+    default = hessboost.train(params, d, 1).predict(d)
+    one_hot = hessboost.train({**params, "max_cat_to_onehot": 5}, d, 1).predict(d)
+    partition = hessboost.train({**params, "max_cat_to_onehot": 4}, d, 1).predict(d)
+    np.testing.assert_array_equal(default, one_hot)
+    np.testing.assert_array_equal(partition, [0, 1, 0, 1])
+    assert not np.array_equal(default, partition)
+
+
 def test_fixed_options_are_accepted_at_their_only_setting(dtrain: DMatrix) -> None:
-    hessboost.train({"max_cat_to_onehot": 4, "max_cat_threshold": 64}, dtrain, 1)
+    hessboost.train({"max_cat_threshold": 64}, dtrain, 1)
     hessboost.train(
         {"objective": "rank:ndcg", "lambdarank_pair_method": "topk"},
         DMatrix(np.arange(8.0).reshape(4, 2), [0, 1, 0, 1], group=[2, 2]),

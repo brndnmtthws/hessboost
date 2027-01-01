@@ -30,8 +30,7 @@
 //!   split exists. Accepted splits are ranked by gain damped by fold-weight
 //!   stability. Nodes grow best-first by their own score `G²/(H + 10⁻⁸)`;
 //!   leaves use unregularized Newton weights `−G/(H + 10⁻⁸)`, clamped to
-//!   `±max_delta_step` for `count:poisson` (XGBoost's default `0.7`, as its
-//!   leaves are in regular training) and shrunk by `η`.
+//!   `±max_delta_step` for `count:poisson` when set and shrunk by `η`.
 //!   Missing values try both directions (each counted in every fold); a tree
 //!   holds at most 10 000 nodes. Splits whose gain, child Hessian sums, or
 //!   leaf values overflow `f32` are skipped; when the root's own do (from
@@ -309,7 +308,7 @@ fn reject_tuned_params(params: &TrainingParams) -> Result<()> {
         objective: params.objective.clone(),
         ..TrainingParams::default()
     };
-    // The Hessian safeguard and leaf-step bound of `count:poisson`.
+    // The optional leaf-step bound of `count:poisson`.
     if matches!(params.objective, Objective::Poisson) {
         reference.max_delta_step = params.max_delta_step;
     }

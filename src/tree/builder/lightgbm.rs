@@ -264,7 +264,7 @@ impl Candidate<'_> {
     fn xgb_scorer(&self, root_gain: f32) -> SplitScorer<'_> {
         SplitScorer {
             reg: self.reg,
-            root_gain,
+            root_gain: super::split::ParentGain::Exact(root_gain),
             bounds: self.bounds,
             dir: self.dir,
         }

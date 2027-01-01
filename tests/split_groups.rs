@@ -164,6 +164,7 @@ fn searches() -> Vec<(&'static str, TrainingParamsBuilder, DMatrix)> {
         ),
         ("wide bins", base().max_bin(1024), dense(2000, 4, false, 4)),
         ("one-hot", base(), dense(600, 3, true, 5)),
+        ("wide one-hot", base(), dense(600, 80, true, 8)),
         ("sparse", base(), sparse(800, 6)),
     ]
 }
@@ -202,9 +203,8 @@ fn row_groups_constrain_like_min_child_weight() {
     }
 }
 
-/// A categorical partition's order depends on `min_child_weight`, so the
-/// two constraints meet there only side by side: row groups at the same
-/// count refuse nothing `min_child_weight` allows.
+/// In an ordered categorical partition, row groups at the same count
+/// refuse nothing `min_child_weight` allows.
 #[test]
 fn row_groups_refuse_no_partition_min_child_weight_allows() {
     let data = dense(600, 9, true, 7);
@@ -214,6 +214,7 @@ fn row_groups_refuse_no_partition_min_child_weight_allows() {
         .unwrap();
     for k in [3, 25] {
         let base = TrainingParams::builder()
+            .max_cat_to_onehot(4)
             .max_depth(6)
             .min_child_weight(k as f64);
         let by_weight = base.clone().build().unwrap();

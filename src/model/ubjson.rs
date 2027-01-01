@@ -808,7 +808,7 @@ mod tests {
             "trees": [{"split_conditions": [0.5, -1.0, 2.0], "left_children": [1, -1, -1],
                        "tree_param": {"num_nodes": "3"}}],
             "weight_drop": [1.0, 0.25],
-            "version": [3, 4, 2],
+            "version": [3, 5, 0],
         });
         let hint = |k: &str, _: &Map<String, Value>| match k {
             "split_conditions" => Some(ElementType::F32),

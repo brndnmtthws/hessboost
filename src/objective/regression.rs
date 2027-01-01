@@ -7,15 +7,12 @@ use crate::error::Result;
 use crate::metric::EvalMetric;
 use crate::objective::PseudoHuber;
 
-/// Squared-error regression (`reg:squarederror`), XGBoost's
-/// `RegLossObj<LinearSquareLoss>`.
+/// Squared-error regression (`reg:squarederror`).
 ///
 /// Loss `½ (pred − label)²` gives gradient `pred − label` and constant Hessian
 /// `1`, both times the row weight, which `scale_pos_weight` multiplies for a
 /// label of exactly `1`. The prediction transform is the identity and the
-/// optimal base margin is the (weighted) label mean, or with
-/// `scale_pos_weight != 1` XGBoost's Newton step (`FitIntercept`) on the
-/// reweighted gradients.
+/// optimal base margin is the (reweighted) label mean.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SquaredError {
     scale_pos_weight: f32,
@@ -48,8 +45,6 @@ impl Loss for SquaredError {
     ) {
         let scale_pos_weight = self.scale_pos_weight;
         super::elementwise_gradient(preds, labels, weights, out, |p, y, mut w| {
-            // XGBoost `RegLossObj::GetGradient`: `w *= scale_pos_weight`
-            // for a label of exactly 1, in `f32`.
             if y == 1.0 {
                 w *= scale_pos_weight;
             }
@@ -64,9 +59,7 @@ impl Loss for SquaredError {
     }
 
     fn base_margins_info(&self, info: &MetaInfo) -> Vec<f32> {
-        // XGBoost `RegLossObj::InitEstimation`: `FitInterceptGlmLike`'s
-        // (weighted) label mean, unless `scale_pos_weight` is in play, in
-        // which case the reweighted loss needs the Newton step.
+        // The reweighted stump's gradient and curvature are (-wy, w).
         if (self.scale_pos_weight - 1.0).abs() > K_RT_EPS_F32 {
             return newton_intercepts(self, info);
         }
@@ -91,7 +84,7 @@ impl Loss for SquaredError {
 /// Pseudo-Huber regression (`reg:pseudohubererror`): a smooth approximation of
 /// the absolute error, robust to outliers. With residual `z = margin − y` and
 /// slope `δ` (XGBoost `huber_slope`), the gradient is `z / √(1 + z²/δ²)` and
-/// the Hessian `δ² / ((δ² + z²) · √(1 + z²/δ²))`, evaluated in `f32` exactly
+/// the majorizing curvature `|δ| / hypot(δ, z)`, evaluated in `f32` exactly
 /// like XGBoost's `PseudoHuberRegression`. The intercept is the trait's
 /// default Newton step (XGBoost `FitIntercept`).
 #[derive(Debug, Clone, Copy)]
@@ -128,12 +121,10 @@ impl Loss for PseudoHuberLoss {
         weights: Option<&[f32]>,
         out: &mut [GradPair],
     ) {
-        let slope_sq = self.slope * self.slope;
         super::elementwise_gradient(preds, labels, weights, out, |p, y, w| {
             let z = p - y;
-            let scale_sqrt = (1.0 + z * z / slope_sq).sqrt();
-            let scale = slope_sq + z * z;
-            GradPair::new((z / scale_sqrt) * w, (slope_sq / (scale * scale_sqrt)) * w)
+            let curvature = self.slope.abs() / self.slope.hypot(z);
+            GradPair::new(z * curvature * w, curvature * w)
         });
     }
 
@@ -159,10 +150,8 @@ impl Loss for PseudoHuberLoss {
 /// exceed `-1`. With the margin clamped to `p = max(margin, −1 + 10⁻⁶)` for
 /// the gradient only, `g = [ln1p(p) − ln1p(y)] / (p + 1)` and
 /// `h = max([−ln1p(p) + ln1p(y) + 1] / (p + 1)², 10⁻⁶)`, evaluated exactly
-/// like XGBoost's `SquaredLogError` (the Hessian's square and division in
-/// `f64`, as `std::pow(float, int)` promotes). The prediction transform is
-/// the identity (predictions are not clamped) and the intercept is the
-/// trait's default Newton step (XGBoost `FitIntercept`).
+/// like XGBoost's `SquaredLogError` in `f32`. The prediction transform is
+/// the identity and the intercept is `expm1(mean(log1p(y)))`.
 #[derive(Debug, Clone, Copy, Default)]
 #[non_exhaustive]
 pub struct SquaredLogError;
@@ -187,10 +176,15 @@ impl Loss for SquaredLogError {
             let p = p.max(SQUARED_LOG_MIN_PRED);
             let (log_p, log_y) = (p.ln_1p(), y.ln_1p());
             let grad = (log_p - log_y) / (p + 1.0);
-            let shifted = f64::from(p + 1.0);
-            let hess = ((f64::from(-log_p + log_y + 1.0) / (shifted * shifted)) as f32).max(1e-6);
+            let hess = ((-log_p + log_y + 1.0) / (p + 1.0).powi(2)).max(1e-6);
             GradPair::new(grad * w, hess * w)
         });
+    }
+
+    fn base_margins_info(&self, info: &MetaInfo) -> Vec<f32> {
+        let logs: Vec<_> = info.label_values().iter().map(|y| y.ln_1p()).collect();
+        let mean = weighted_label_mean(&logs, info.weights);
+        vec![(f64::from(mean).exp_m1() as f32).min(f32::MAX)]
     }
 
     fn validate_info(&self, info: &MetaInfo) -> Result<()> {
@@ -249,7 +243,7 @@ mod tests {
     }
 
     /// Pseudo-Huber with slope δ: at `z = δ` the gradient is `δ/√2` and the
-    /// Hessian `1/(2√2)`, so a wrong slope scaling would be visible.
+    /// majorizing curvature `1/√2`.
     #[test]
     fn pseudo_huber_slope_scales_gradient() {
         let obj = PseudoHuberLoss::new(PseudoHuber::new(2.0).unwrap());
@@ -261,20 +255,20 @@ mod tests {
             out[0].grad
         );
         assert!(
-            (out[0].hess - 1.0 / (2.0 * root2)).abs() < 1e-6,
+            (out[0].hess - 1.0 / root2).abs() < 1e-6,
             "hess {}",
             out[0].hess
         );
-        // Unit slope reproduces the classic form d/√(1+d²), 1/(1+d²)^{3/2}.
+        // Unit slope gives d/√(1+d²), 1/√(1+d²).
         let out = gradient_pairs(&PseudoHuberLoss::default(), &[2.0], &[0.0], None);
         let s = 5f32;
-        assert_eq!(out[0], GradPair::new(2.0 / s.sqrt(), 1.0 / (s * s.sqrt())));
+        assert_eq!(out[0], GradPair::new(2.0 / s.sqrt(), 1.0 / s.sqrt()));
     }
 
     /// The pseudo-Huber intercept is the Newton step, not the label mean
     /// (XGBoost `FitIntercept`): for labels {0, 4} the mean is 2, but the
     /// bounded gradient `z/√(1+z²)` makes the step from zero, `-Σg/Σh` with
-    /// `h = 1/(1+z²)^{3/2}`, fall well short of it.
+    /// `h = 1/√(1+z²)`, fall well short of it.
     #[test]
     fn pseudo_huber_intercept_is_newton_step() {
         let obj = PseudoHuberLoss::default();
@@ -282,7 +276,7 @@ mod tests {
         let margins = base_margins(&obj, &labels, None);
         let s = 17f32; // 1 + 4²
         let g1 = -4.0f32 / s.sqrt();
-        let h1 = 1.0f32 / (s * s.sqrt());
+        let h1 = 1.0f32 / s.sqrt();
         let expected = (-f64::from(g1) / (1.0 + f64::from(h1))) as f32;
         assert_eq!(margins, vec![expected]);
         assert!(

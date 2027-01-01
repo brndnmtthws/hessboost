@@ -91,8 +91,8 @@ fn count_gradients_are_close_to_scalar() {
         let mut expected = vec![GradPair::default(); preds.len()];
         let range = 0..preds.len();
 
-        poisson_gradient(&preds, &labels, weights, 0.7, &mut actual);
-        scalar::poisson_gradient(&preds, &labels, weights, 0.7, &mut expected, range.clone());
+        poisson_gradient(&preds, &labels, weights, &mut actual);
+        scalar::poisson_gradient(&preds, &labels, weights, &mut expected, range.clone());
         assert_grad_pairs_close(&actual, &expected);
 
         gamma_gradient(&preds, &gamma_labels, weights, 1.5, &mut actual);
@@ -211,10 +211,7 @@ fn short_softmax_exceptional_rows_and_label_casts_match_scalar() {
     }
 }
 
-/// A `num_class` matrix of 24 rows cycling through rows whose maximum is
-/// below `f32::MIN_POSITIVE`: all `-200.0` (XGBoost's `MIN_POSITIVE` shift
-/// underflows every exponential, giving `0/0`), all `-30.0` (finite under that
-/// shift), and ordinary margins.
+/// Without the row-maximum shift every exponential on a `-200` row underflows.
 fn underflowing_softmax_rows(num_class: usize) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
     let rows = 24;
     let mut preds = Vec::with_capacity(rows * num_class);
@@ -235,8 +232,7 @@ fn underflowing_softmax_rows(num_class: usize) -> (Vec<f32>, Vec<f32>, Vec<f32>)
 }
 
 /// Run `kernel` over [`underflowing_softmax_rows`] with and without weights
-/// and compare it against `softmax_gradient_rows_scalar`: the `-200.0` rows
-/// must reproduce XGBoost's `0/0` bit for bit, the others within tolerance.
+/// and check that even the `-200` rows have finite gradients.
 fn assert_underflowing_softmax_gradient_matches_scalar(
     num_class: usize,
     kernel: impl Fn(&[f32], &[f32], Option<&[f32]>, &mut [GradPair]),
@@ -246,27 +242,12 @@ fn assert_underflowing_softmax_gradient_matches_scalar(
         let expected = scalar_softmax_gradient(&preds, &labels, weights, num_class);
         let mut actual = vec![GradPair::default(); preds.len()];
         kernel(&preds, &labels, weights, &mut actual);
-        for (row, (actual, expected)) in actual
-            .chunks(num_class)
-            .zip(expected.chunks(num_class))
-            .enumerate()
-        {
-            if row % 3 == 0 {
-                for (actual, expected) in actual.iter().zip(expected) {
-                    assert!(expected.grad.is_nan(), "scalar row {row} did not underflow");
-                    assert_eq!(
-                        actual.grad.to_bits(),
-                        expected.grad.to_bits(),
-                        "num_class {num_class} row {row}: SIMD gradient {} differs from scalar {}",
-                        actual.grad,
-                        expected.grad
-                    );
-                    assert_eq!(actual.hess.to_bits(), expected.hess.to_bits());
-                }
-            } else {
-                assert_grad_pairs_close(actual, expected);
-            }
-        }
+        assert!(
+            actual
+                .iter()
+                .all(|g| g.grad.is_finite() && g.hess.is_finite())
+        );
+        assert_grad_pairs_close(&actual, &expected);
     }
 }
 

@@ -588,6 +588,7 @@ fn from_model_refuses_models_and_metrics_training_would_not_give() {
     let counts = rows(&[0.0, 0.0, 1.0, 1.0], 1, &[0.0, 0.0, 1.0, 1.0]);
     let poisson = TrainingParams::builder()
         .objective(Objective::Poisson)
+        .max_delta_step(MaxDeltaStep::Bounded(0.7))
         .tree_method(TreeMethod::Hist)
         .max_depth(1)
         .build()
@@ -656,10 +657,9 @@ fn the_exact_mode_updates_categorical_models() {
     );
 }
 
-/// An update refuses data whose intercept retraining could not estimate
-/// (here `count:poisson` with only zero labels left), and changes nothing.
+/// Poisson's floored intercept keeps all-zero data trainable on update too.
 #[test]
-fn updates_refuse_data_without_a_finite_intercept() {
+fn updates_accept_zero_count_intercept() {
     let poisson = TrainingParams::builder()
         .objective(Objective::Poisson)
         .tree_method(TreeMethod::Hist)
@@ -669,12 +669,13 @@ fn updates_refuse_data_without_a_finite_intercept() {
     let counts = rows(&[0.0, 1.0], 1, &[0.0, 1.0]);
     for online_params in [OnlineParams::default(), OnlineParams::exact()] {
         let mut online = OnlineModel::train(&poisson, &counts, 2, online_params).unwrap();
+        online.update(None, &[1]).unwrap();
+        assert_eq!(online.data().n_rows(), 1);
+        assert!(online.model().base_score().is_finite());
         assert_eq!(
-            invalid_data(train(&poisson, &rows(&[0.0], 1, &[0.0]), 2)),
-            ("labels", None)
+            train(&poisson, online.data(), 2).unwrap().base_score(),
+            1e-6f32.ln()
         );
-        assert_eq!(invalid_data(online.update(None, &[1])), ("labels", None));
-        assert_eq!(online.data().n_rows(), 2);
     }
 }
 

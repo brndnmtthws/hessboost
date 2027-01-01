@@ -92,7 +92,7 @@ use crate::error::{HessboostError, Result};
 pub struct GradPair {
     /// First-order gradient of the loss w.r.t. the margin.
     pub grad: f32,
-    /// Second-order gradient (Hessian) of the loss w.r.t. the margin.
+    /// Curvature used for training: the Hessian or the loss's approximation.
     pub hess: f32,
 }
 
@@ -105,9 +105,9 @@ impl GradPair {
 }
 
 /// A per-row loss `ℓ(margin, label)`, unweighted by the sample weight, whose
-/// first and second derivatives with respect to the margin are the gradient
-/// pairs the objective produces (up to Hessian safeguards such as
-/// `max_delta_step`). Returned by [`Loss::pointwise_loss`].
+/// first derivative with respect to the margin is the objective's gradient.
+/// The curvature used for tree fitting can be an approximation to its second
+/// derivative. Returned by [`Loss::pointwise_loss`].
 pub type PointwiseLoss<'a> = Box<dyn Fn(f32, f32) -> f64 + Send + Sync + 'a>;
 
 /// Reduced gradients a custom objective supplies for the *split search* of
@@ -445,7 +445,7 @@ pub trait Loss: Send + Sync {
 
     /// Refuse a user-supplied `base_score` (prediction space) this loss's
     /// [`Loss::probs_to_margins`] cannot map to a margin, e.g. a probability
-    /// outside `(0, 1)` for `binary:logistic`. Training calls it on the loss
+    /// outside `[0, 1]` for `binary:logistic`. Training calls it on the loss
     /// it trains, before the link is applied. The default accepts every
     /// value (training refuses non-finite intercepts after the link).
     fn validate_base_score(&self, _base_score: f64) -> Result<()> {
@@ -570,6 +570,16 @@ pub(crate) fn log_link(scores: &mut [f32]) {
     }
 }
 
+/// XGBoost 3.5 floors Poisson, Tweedie and Cox intercepts before taking logs.
+pub(crate) fn bounded_log_link(scores: &mut [f32]) {
+    for s in scores {
+        if *s < crate::K_RT_EPS_F32 {
+            *s = crate::K_RT_EPS_F32;
+        }
+        *s = s.ln();
+    }
+}
+
 /// The inverse of [`log_link`], the log-link objectives'
 /// [`Loss::pred_transform`]: `exp` of every entry in `f32` (XGBoost's `expf`),
 /// one value at a time, so an entry's result never depends on its
@@ -581,11 +591,11 @@ pub(crate) fn inverse_log_link(margins: &mut [f32]) {
 }
 
 /// Shared [`Loss::validate_base_score`] check: refuse a `base_score`
-/// outside the output domain of the objective, `(0, 1)` for the logistic
-/// link and `(0, ∞)` for the log link.
+/// outside the output domain of the objective, `[0, 1]` for the clamped
+/// logistic link and `(0, ∞)` for the unbounded log link.
 pub(crate) fn check_base_score_domain(base_score: f64, domain: OutputDomain) -> Result<()> {
     let inside = match domain {
-        OutputDomain::Probability => 0.0 < base_score && base_score < 1.0,
+        OutputDomain::Probability => (0.0..=1.0).contains(&base_score),
         OutputDomain::Positive => base_score > 0.0,
     };
     if inside {
@@ -601,7 +611,7 @@ pub(crate) fn check_base_score_domain(base_score: f64, domain: OutputDomain) -> 
 /// The prediction space a link maps from ([`check_base_score_domain`]).
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum OutputDomain {
-    /// `(0, 1)`: the logistic link.
+    /// `[0, 1]`: the clamped logistic link.
     Probability,
     /// `(0, ∞)`: the log link.
     Positive,
@@ -680,22 +690,14 @@ mod tests {
         assert_eq!(weighted_label_mean(&labels, Some(&w)), 1.5);
     }
 
-    /// The default intercept is one Newton step from zero margins, mapped
-    /// through the link and back. For the logistic loss with
-    /// `scale_pos_weight != 1` that is `-Σg/Σh` with `g = (½ − y)·w`,
-    /// `h = ¼·w`, then sigmoid then logit (XGBoost's Newton fallback).
+    /// The logistic intercept uses the exact positive-label weight.
     #[test]
-    fn default_base_margins_is_newton_step_through_link() {
+    fn logistic_intercept_is_reweighted_logit() {
         let obj = LogisticLoss::new(2.0);
         let labels = [1.0f32, 0.0, 0.0, 0.0];
         let margins = base_margins(&obj, &labels, None);
         assert_eq!(margins.len(), 1);
-        // g = -0.5*2 + 3*0.5 = 0.5, h = 0.25*(2 + 3) = 1.25 -> w = -0.4.
-        let mut through_link = [-0.4f32];
-        obj.pred_transform(&mut through_link);
-        obj.probs_to_margins(&mut through_link);
-        assert_eq!(margins[0], through_link[0]);
-        assert!((margins[0] + 0.4).abs() < 1e-6, "got {}", margins[0]);
+        assert_eq!(margins[0], -(3.0f32 / 2.0).ln());
     }
 
     /// An objective that learns from label bounds through `gradient_info`
@@ -835,11 +837,7 @@ mod tests {
                 1,
                 (1..=15).map(|r| 2 * c + r).collect(),
             ),
-            (
-                Box::new(Poisson::new(0.7)),
-                1,
-                (1..=15).map(|r| 2 * c + r).collect(),
-            ),
+            (Box::new(Poisson), 1, (1..=15).map(|r| 2 * c + r).collect()),
             (
                 Box::new(Gamma::new(1.5)),
                 1,

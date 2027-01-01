@@ -129,10 +129,24 @@ pub(super) fn xgb_gain_given_weight(stats: GradStats, reg: &RegParams, w: f32) -
         + 2.0 * reg.alpha * f64::from(w.abs()))
 }
 
-/// XGBoost's scalar `TreeEvaluator::CalcGain` for a node: the given-weight
-/// gain at the `f32` (bounded) weight, rounded to `f32` as upstream stores
-/// `root_gain`. The histogram and exact updaters both use this form, so the
-/// parent baseline carries the same `f32` weight rounding as every candidate.
+/// XGBoost's histogram `CalcGain` in `f64`, per target. The child
+/// Hessian requirement is checked separately over the whole split.
+#[inline]
+pub(super) fn hist_gain(reg: &RegParams, st: GradStats) -> f64 {
+    if st.hess <= 0.0 {
+        return 0.0;
+    }
+    if reg.max_delta_step == 0.0 {
+        let t = threshold_l1(st.grad, reg.alpha);
+        t * t / (st.hess + reg.lambda)
+    } else {
+        let w = xgb_calc_weight(st, reg);
+        -(2.0 * st.grad * w + (st.hess + reg.lambda) * (w * w) + 2.0 * reg.alpha * w.abs())
+    }
+}
+
+/// The exact updater's scalar gain at the `f32` bounded weight, rounded
+/// to `f32` before adding child gains or subtracting the parent.
 pub(super) fn xgb_node_gain(stats: GradStats, reg: &RegParams, bounds: Bounds) -> f32 {
     if stats.hess <= 0.0 {
         return 0.0;

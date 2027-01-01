@@ -221,7 +221,7 @@ mod tests {
         for (layout, absent) in layouts {
             let value = |i: usize, f: usize| -> Option<f32> {
                 let h = (i * 2_654_435_761 + f * 40_503) % 1_000;
-                (!absent(f, h)).then(|| match f {
+                (!absent(f, h)).then_some(match f {
                     // A category code.
                     2 => (h % 7) as f32,
                     _ => h as f32 / 10.0,

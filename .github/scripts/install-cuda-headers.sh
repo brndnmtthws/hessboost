@@ -21,7 +21,7 @@ else
   root="$1"
 fi
 uv pip install --quiet --target "$root" \
-  nvidia-cuda-runtime==13.4.92 nvidia-cuda-crt==13.4.92 nvidia-curand==10.4.4.72 >&2
+  nvidia-cuda-runtime==13.5.76 nvidia-cuda-crt==13.5.79 nvidia-curand==10.4.5.76 >&2
 if [[ $# -eq 0 ]]; then
   echo "CUDA_HOME=$root/nvidia/cu13" >> "$GITHUB_ENV"
 else

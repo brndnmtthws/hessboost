@@ -40,8 +40,8 @@ env:
 # toolchains into that directory. Jobs whose tool set differs (msrv, fuzz)
 # get their own cache_key_prefix: jobs sharing a key would save whichever
 # set finished first. Both actions authenticate their GitHub downloads with
-# the job's token by default (mise-action exports it as MISE_GITHUB_TOKEN
-# for later mise calls), so they are not rate limited.
+# the job's token during setup. mise-action reads the minimum mise version
+# from mise.ci.toml.
 #
 # mise's `mr_boxington` option makes its cargo, which maturin runs too, go
 # through mbx. mr-boxington-action saves the objects mbx compiled
@@ -64,7 +64,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@v4
+      - uses: jdx/mise-action@v5
       - run: cargo fmt --all --check
       - run: cargo fmt --all --check --manifest-path python/Cargo.toml
       - run: cargo fmt --all --check --manifest-path fuzz/Cargo.toml
@@ -86,7 +86,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@v4
+      - uses: jdx/mise-action@v5
       # `--features cuda` (in --all-features) builds `cuda-bindings`, whose
       # build script runs bindgen over CUDA 13's `cuda.h` and `curand.h`:
       # the script installs them from NVIDIA's pip wheels with mise's uv and
@@ -95,7 +95,7 @@ jobs:
       # Linux-only).
       - if: runner.os == 'Linux'
         run: bash .github/scripts/install-cuda-headers.sh
-      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
+      - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
         with:
           raise-dirty-page-limits: false
           github-cache-mode: objects
@@ -134,7 +134,7 @@ jobs:
       # check the kernels).
       - if: runner.os == 'Linux'
         uses: ./.github/actions/lavapipe
-      - uses: jdx/mise-action@v4
+      - uses: jdx/mise-action@v5
       # The CUDA 13 headers `--features cuda` builds with (see the clippy
       # job).
       - if: runner.os == 'Linux'
@@ -144,7 +144,7 @@ jobs:
       # release gives hessboost's test and example binaries new file names;
       # a save after a restore would keep the old ones as well and grow by a
       # build per push. Pull requests restore main's latest entry.
-      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
+      - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
         with:
           raise-dirty-page-limits: false
           github-cache-mode: objects
@@ -169,10 +169,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@v4
+      - uses: jdx/mise-action@v5
       # For `--features cuda` (see the clippy job).
       - run: bash .github/scripts/install-cuda-headers.sh
-      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
+      - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
         with:
           raise-dirty-page-limits: false
           github-cache-mode: objects
@@ -182,22 +182,22 @@ jobs:
       - run: mise exec -- cargo doc --no-deps --all-features
 
   msrv:
-    name: MSRV (1.93.0)
+    name: MSRV (1.95.0)
     runs-on: ubuntu-latest
     env:
       # Overrides the rust version from mise.toml for every mise step.
-      MISE_RUST_VERSION: 1.93.0
+      MISE_RUST_VERSION: 1.95.0
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@v4
+      - uses: jdx/mise-action@v5
         with:
           # Different tools from the other jobs' (same config files).
           cache_key_prefix: mise-v1-msrv
       # For `--features cuda` (see the clippy job).
       - run: bash .github/scripts/install-cuda-headers.sh
-      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
+      - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
         with:
           raise-dirty-page-limits: false
           github-cache-mode: objects
@@ -214,8 +214,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@v4
-      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
+      - uses: jdx/mise-action@v5
+      - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
         with:
           raise-dirty-page-limits: false
           github-cache-mode: objects
@@ -252,11 +252,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@v4
+      - uses: jdx/mise-action@v5
       # cargo-semver-checks builds the crate's rustdoc with `cuda` enabled
       # (see the clippy job).
       - run: bash .github/scripts/install-cuda-headers.sh
-      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
+      - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
         with:
           raise-dirty-page-limits: false
           github-cache-mode: objects
@@ -283,7 +283,7 @@ jobs:
           persist-credentials: false
       # fuzz/mise.toml layers nightly Rust and cargo-fuzz over mise.toml;
       # `mise exec` there selects them and routes cargo through mbx.
-      - uses: jdx/mise-action@v4
+      - uses: jdx/mise-action@v5
         with:
           cache_key_prefix: mise-v1-fuzz
           working_directory: fuzz
@@ -337,15 +337,15 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      # cuda-kernels/mise.toml layers cuda-oxide's nightly Rust and
+      # cuda-kernels/mise.toml layers cuda-oxide's pinned Rust and
       # cargo-oxide over mise.toml.
-      - uses: jdx/mise-action@v4
+      - uses: jdx/mise-action@v5
         with:
           cache_key_prefix: mise-v1-cuda-kernels
           working_directory: cuda-kernels
       # cargo-oxide builds its codegen backend on first use (about a
       # minute) into ~/.cargo/cuda-oxide, from the git dependency's source;
-      # the cached library is reused while that revision and the nightly
+      # the cached library is reused while that revision and the compiler
       # match (its build tree is not needed).
       - uses: actions/cache@v6
         with:
@@ -378,7 +378,7 @@ jobs:
           path: src/backend/cuda/*.ptx
       - name: Assemble the PTX for every supported architecture
         run: |
-          uv pip install --quiet --target "$RUNNER_TEMP/nvcc" nvidia-cuda-nvcc==13.4.92
+          uv pip install --quiet --target "$RUNNER_TEMP/nvcc" nvidia-cuda-nvcc==13.5.79.post1
           ptxas=$(find "$RUNNER_TEMP/nvcc" -name ptxas -type f | head -1)
           for ptx in src/backend/cuda/*.ptx; do
             for arch in 75 80 86 89 90 100 120; do
@@ -431,7 +431,7 @@ jobs:
       # job does fuzz/target. python/Cargo.lock pins every dependency, so an
       # entry per lockfile, toolchain (mise.lock), and wheel holds their
       # outputs; a push to main without one saves it (see below).
-      - uses: jdx/mise-action@v4
+      - uses: jdx/mise-action@v5
       - if: runner.os == 'Windows'
         run: dirname "$(rustup which cargo)" >> "$GITHUB_PATH"
       - if: runner.os == 'Windows'
@@ -441,7 +441,7 @@ jobs:
           path: python/target
           key: python-target-${{ runner.os }}-${{ runner.arch }}-${{ matrix.wheel }}-${{ hashFiles('python/Cargo.lock', 'mise.lock') }}
       - if: runner.os != 'Windows'
-        uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
+        uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
         with:
           raise-dirty-page-limits: false
           github-cache-mode: objects
@@ -463,7 +463,7 @@ jobs:
         env:
           CARGO_PROFILE_RELEASE_LTO: "false"
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
-        run: uvx --from 'maturin>=1.15,<2' maturin build --release --locked --out dist -i "${{ steps.build-python.outputs.path }}"
+        run: uvx --from 'maturin>=1.17.3,<2' maturin build --release --locked --out dist -i "${{ steps.build-python.outputs.path }}"
         working-directory: python
       - if: runner.os == 'Windows' && steps.windows-target.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         name: Leave hessboost's and the extension's outputs out of the cache
@@ -536,7 +536,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v10.2.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.12"
           working-directory: python
@@ -567,10 +567,10 @@ jobs:
           persist-credentials: false
       # Rust and uv from mise.toml: maturin's build runs mise's cargo, which
       # goes through mbx (see the header).
-      - uses: jdx/mise-action@v4
+      - uses: jdx/mise-action@v5
       # For `--features cuda` (see the clippy job).
       - run: bash .github/scripts/install-cuda-headers.sh
-      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
+      - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
         with:
           raise-dirty-page-limits: false
           github-cache-mode: objects
@@ -602,8 +602,8 @@ jobs:
         with:
           persist-credentials: false
       # Rust, mbx, and uv from mise.toml (see the python job).
-      - uses: jdx/mise-action@v4
-      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
+      - uses: jdx/mise-action@v5
+      - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
         with:
           raise-dirty-page-limits: false
           github-cache-mode: objects
@@ -623,7 +623,7 @@ jobs:
           sdist_dir=(extracted/*)
           mv "${sdist_dir[0]}" extracted/sdist
           cd extracted/sdist
-          uvx --from 'maturin>=1.15,<2' maturin build --release --locked --out "$GITHUB_WORKSPACE/python/dist"
+          uvx --from 'maturin>=1.17.3,<2' maturin build --release --locked --out "$GITHUB_WORKSPACE/python/dist"
       # The source distribution carries no uv.lock, and its pyproject.toml
       # names the CUDA runtime's directory (`tool.uv.sources`), which it
       # leaves out: install the checkout's locked test group instead of
@@ -661,8 +661,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@v4
-      - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
+      - uses: jdx/mise-action@v5
+      - uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
         with:
           raise-dirty-page-limits: false
           github-cache-mode: objects
@@ -696,7 +696,7 @@ jobs:
       # runs benchmarks nor uploads these artifacts. No model/binary upload.
       - name: Upload research reports
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: forecast-${{ matrix.dataset }}-h${{ matrix.horizon }}-s${{ matrix.seed }}
           path: research-results/

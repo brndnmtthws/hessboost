@@ -49,7 +49,7 @@ For users pinning a release series in a Cargo manifest:
 hessboost = "0.4"
 ```
 
-Needs Rust 1.93 or newer and a C compiler (to build libzstd).
+Needs Rust 1.95 or newer and a C compiler (to build libzstd).
 
 ```rust
 use hessboost::prelude::*;

@@ -173,6 +173,8 @@ See [`python/README.md`](python/README.md).
   plus typed objective and metric APIs and custom loss hooks. Gamma regression defaults to
   `gamma-deviance`. Quantile and absolute-error models can
   set each leaf to the exact residual quantile of its rows (`leaf_estimation_method = exact`).
+  Quantile models also support uniform and quadratic smoothing kernels. Vector trees can
+  enforce ordered training margins; raw quantiles may still cross on unseen rows.
 - **Validation & workflow:** Cross-validation (including purged and forward time-series folds,
   optionally at caller-given block starts such as calendar-aligned walk-forward blocks, or over
   a subset of the rows such as the labeled ones, leakage-safe per-fold early stopping on a

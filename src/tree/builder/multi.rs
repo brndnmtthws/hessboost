@@ -117,6 +117,7 @@ impl Candidate {
         }
     }
 
+    #[inline(always)]
     fn update(
         &mut self,
         loss_chg: f32,
@@ -383,7 +384,18 @@ impl NodeHistograms<'_> {
 
     /// [`Self::build`] row by row over the CSR bins, every feature's.
     fn by_rows(&self, rows: &[u32], hist: &mut [GradStats]) {
-        let (s, gp) = (self.n_split, self.split);
+        if self.n_split == 2 {
+            self.accumulate_rows(rows, hist, 2);
+        } else {
+            self.accumulate_rows(rows, hist, self.n_split);
+        }
+    }
+
+    // Expose the two-output width to the innermost loop, keeping the
+    // identical row-order chain per bin for both paths.
+    #[inline(always)]
+    fn accumulate_rows(&self, rows: &[u32], hist: &mut [GradStats], s: usize) {
+        let gp = self.split;
         let row_ptr = self.ghist.row_ptr();
         let mut accumulate = |bins: &mut dyn Iterator<Item = usize>, g: &[GradPair]| {
             for b in bins {
@@ -472,6 +484,7 @@ impl Grow<'_, '_> {
 
     /// XGBoost's vector `CalcSplitGain`: the summed child scores, or `-inf`
     /// when the mean child Hessian fails `min_child_weight`.
+    #[inline(always)]
     fn split_gain(&self, nid: usize, dir: i8, left: &[GradStats], right: &[GradStats]) -> f64 {
         let reg = &self.b.config.reg;
         let constrained = self.constrained();
@@ -576,6 +589,28 @@ impl Grow<'_, '_> {
     /// missing right) returns whether the feature has missing values in this
     /// node; the backward pass (missing left) runs only then.
     fn enumerate_numeric(&self, bins: &FeatureBins, forward: bool, best: &mut Candidate) -> bool {
+        let s = self.n_split();
+        if s == 2 {
+            let mut acc = [GradStats::default(); 2];
+            let mut rest = acc;
+            return self.scan_numeric(bins, forward, best, &mut acc, &mut rest);
+        }
+        let mut acc = vec![GradStats::default(); s];
+        let mut rest = vec![GradStats::default(); s];
+        self.scan_numeric(bins, forward, best, &mut acc, &mut rest)
+    }
+
+    // Keep both outputs in registers for a quantile pair, without a
+    // separate implementation of the gain formula or tie rule.
+    #[inline(always)]
+    fn scan_numeric(
+        &self,
+        bins: &FeatureBins,
+        forward: bool,
+        best: &mut Candidate,
+        acc: &mut [GradStats],
+        rest: &mut [GradStats],
+    ) -> bool {
         let FeatureBins {
             nid,
             hist,
@@ -583,34 +618,43 @@ impl Grow<'_, '_> {
             fs,
             fe,
         } = *bins;
-        let s = self.n_split();
+        let s = acc.len();
         let parent = self.node_stats(nid);
         let parent_gain = self.gain[nid];
         let dir = self.b.config.cons.dir(f as usize);
-        let mut acc = vec![GradStats::default(); s];
-        let mut rest = vec![GradStats::default(); s];
-        let bins: Box<dyn Iterator<Item = usize>> = if forward {
-            Box::new(fs..fe)
-        } else {
-            Box::new((fs..fe).rev())
-        };
-        for i in bins {
+        for offset in 0..fe - fs {
+            let i = if forward {
+                fs + offset
+            } else {
+                fe - 1 - offset
+            };
+            // An empty bin repeats the previous candidate, which wins
+            // same-feature ties. Keep the first bin even when empty (a
+            // possible missing split). Test both components: a custom
+            // objective may supply a gradient with zero Hessian.
+            if s == 2
+                && offset != 0
+                && hist[2 * i] == GradStats::default()
+                && hist[2 * i + 1] == GradStats::default()
+            {
+                continue;
+            }
             for t in 0..s {
                 acc[t].add(hist[i * s + t]);
                 rest[t] = parent[t].sub(acc[t]);
             }
             if forward {
-                let loss = (self.split_gain(nid, dir, &acc, &rest) - parent_gain) as f32;
+                let loss = (self.split_gain(nid, dir, acc, rest) - parent_gain) as f32;
                 let loc = || SplitLocation::Numeric(SplitPos::Bin(i));
-                best.update(loss, f, false, loc, &acc, &rest);
+                best.update(loss, f, false, loc, acc, rest);
             } else {
-                let loss = (self.split_gain(nid, dir, &rest, &acc) - parent_gain) as f32;
+                let loss = (self.split_gain(nid, dir, rest, acc) - parent_gain) as f32;
                 let loc = || SplitLocation::Numeric(SplitPos::backward(fs, i - fs));
-                best.update(loss, f, true, loc, &rest, &acc);
+                best.update(loss, f, true, loc, rest, acc);
             }
         }
         // XGBoost compares the forward sums with the node totals exactly.
-        forward && acc.as_slice() != parent
+        forward && acc != parent
     }
 
     /// XGBoost's vector `EnumerateOneHot`: every category alone on the right

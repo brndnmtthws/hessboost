@@ -213,6 +213,8 @@ pub(crate) struct LossContext<'a> {
     /// The configuration's [`seed`](crate::config::TrainingParams::seed),
     /// which keys XE-NDCG's random targets.
     pub(crate) seed: u64,
+    /// Pinball smoothing, used only by the training gradients.
+    pub(crate) quantile_kernel: crate::config::QuantileKernel,
 }
 
 /// The parameters of the built-in objectives by their XGBoost names, at
@@ -652,7 +654,9 @@ impl Objective {
             Objective::SquaredError(r) => Box::new(SquaredError::new(r.scale_pos_weight() as f32)),
             Objective::SquaredLogError => Box::new(SquaredLogError),
             Objective::PseudoHuber(huber) => Box::new(PseudoHuberLoss::new(*huber)),
-            Objective::Quantile(q) => Box::new(Quantile::from_levels(q.clone())),
+            Objective::Quantile(q) => {
+                Box::new(Quantile::from_levels(q.clone()).with_kernel(context.quantile_kernel))
+            }
             Objective::Expectile(e) => Box::new(Expectile::from_levels(e.clone())),
             Objective::Exceedance(t) => {
                 Box::new(Exceedance::new(t.clone()).weighted(context.exceedance_weight))

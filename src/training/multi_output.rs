@@ -171,12 +171,19 @@ pub(super) fn boost_round(
             // rows took part in growing the tree and the partitions route
             // every weighted row as its values do, or exact leaves routed
             // them all.
-            let all_rows = ctx.run.exact_leaves.is_some()
+            let all_rows = params.quantile_non_crossing
+                || ctx.run.exact_leaves.is_some()
                 || (row_subsets.rows(p).len() == n
                     && !gradient_sampling(params)
                     && ctx.sketched != SketchedRows::Partial);
             let captured = all_rows.then_some(leaf_rows.as_slice());
             margins.add_tree(&tree, TreeOutput::Vector, captured, ctx.routing());
+            if params.quantile_non_crossing && !ordered(&margins.train, n_out) {
+                return Err(HessboostError::invalid_data(
+                    "margins",
+                    "quantile update produced nonfinite or unordered margins",
+                ));
+            }
         }
         model.push_tree_weighted(tree, weight);
     }
@@ -266,5 +273,54 @@ fn fit_tree(
         langevin.renew_leaves(&mut tree, TreeOutput::Vector, &at);
     }
     tree.scale_leaves(tree_eta(params));
+    if params.quantile_non_crossing {
+        if rows.len() != ctx.run.dtrain.n_rows()
+            || gradient_sampling(params)
+            || ctx.sketched != SketchedRows::All
+        {
+            leaf_rows = route_rows(&tree, ctx.run.dtrain, ctx.routing());
+        }
+        constrain_quantiles(&mut tree, &leaf_rows, margins, n_out);
+    }
     Ok((tree, leaf_rows))
+}
+
+pub(super) fn ordered(margins: &[f32], width: usize) -> bool {
+    margins
+        .chunks_exact(width)
+        .all(|row| row.iter().all(|x| x.is_finite()) && row.is_sorted())
+}
+
+/// Correct the shared update, so model replay and cached training margins
+/// agree. Equal increments preserve order by monotonicity of rounded addition.
+/// For a decreasing pair we can often keep distinct increments: the rows'
+/// existing gaps absorb the decrease. Only raise an increment; previously
+/// checked rows therefore stay ordered.
+fn constrain_quantiles(tree: &mut RegTree, leaves: &[LeafRows], margins: &[f32], width: usize) {
+    let mut step = vec![0.; width];
+    for leaf in leaves {
+        step.copy_from_slice(tree.leaf_vector(leaf.node));
+        for j in 1..width {
+            let previous = step[j - 1];
+            if step[j] >= previous {
+                continue;
+            }
+            for &row in &leaf.rows {
+                let i = row as usize * width + j;
+                let lower = margins[i - 1] + previous;
+                if margins[i] + step[j] < lower {
+                    let bound = lower - margins[i];
+                    // Round the bound upward if cancellation still leaves
+                    // a crossing. The previous increment is always feasible.
+                    let bound = if margins[i] + bound < lower {
+                        bound.next_up()
+                    } else {
+                        bound
+                    };
+                    step[j] = step[j].max(bound.min(previous));
+                }
+            }
+        }
+        tree.set_leaf_vector(leaf.node, &step);
+    }
 }

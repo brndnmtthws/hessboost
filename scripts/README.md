@@ -50,6 +50,37 @@ over the latest 50/200 observed scores. Rolling thresholds use the
 score pinball loss; all settings are preselected. These synthetic comparisons
 do not establish market quality or conditional coverage.
 
+## Daily two-quantile comparison
+
+`quantile_forecast` reads one positive closing level per line, oldest
+first. These commands use the public S&P 500 and VIX samples distributed
+with [arch](https://github.com/bashtage/arch/tree/main/arch/data).
+Check the archive hashes below before running. No data is committed.
+
+```sh
+curl -fLO https://raw.githubusercontent.com/bashtage/arch/main/arch/data/sp500/sp500.csv.gz
+curl -fLO https://raw.githubusercontent.com/bashtage/arch/main/arch/data/vix/vix.csv.gz
+sha256sum sp500.csv.gz vix.csv.gz
+cargo build --release --example quantile_forecast
+gzip -dc sp500.csv.gz | awk -F, 'NR > 1 {print $5}' | RAYON_NUM_THREADS=1 taskset -c 2 target/release/examples/quantile_forecast
+gzip -dc vix.csv.gz | awk -F, 'NR > 1 && $2+0 > 0 {print $2}' | RAYON_NUM_THREADS=1 taskset -c 2 target/release/examples/quantile_forecast
+```
+
+- `sp500.csv.gz`: `1e028cbb9c400cc018c816ccc439b33c919387e726c3ed5ca2c05c82746059de`
+- `vix.csv.gz`: `410bd07360dc798f7206d681b8347c6150e7fbd8b05fb1ae29bbe2c9985d66ef`
+
+Each target is the next observed close's log change times 100. Inputs
+are the previous eight changes and five- and twenty-observation RMS
+changes. Hold out the final 20% and purge one row. Compare fixed 100-round
+fits at levels 0.1 and 0.9, depth 4, eta 0.1, seed 17. After one warmup,
+rotate the five cases over five runs and report median training seconds
+(shared bin cache) and median single-row latency in ns. Report native
+bytes, trees, test pinball loss and empirical coverage after sorting.
+`crossings` counts raw inversions. `clamp_pinball` raises a crossed upper
+bound to the lower; `abstain_pinball` excludes crossed rows, so its
+population can differ. This is a fixed-budget diagnostic on two historical
+series. It does not tune for equal quality or evaluate economic outcomes.
+
 ## Real hourly forecasting comparison
 
 Prepare the pinned public UCI [Bike Sharing](https://doi.org/10.24432/C5W894)

@@ -32,5 +32,6 @@ pub use groups::{
 };
 pub use params::{
     BoosterKind, Device, GrowPolicy, LeafEstimation, MAX_SYMMETRIC_DEPTH, MaxDeltaStep, Monotone,
-    MultiStrategy, ProcessType, SamplingMethod, TrainingParams, TrainingParamsBuilder, TreeMethod,
+    MultiStrategy, ProcessType, QuantileKernel, SamplingMethod, TrainingParams,
+    TrainingParamsBuilder, TreeMethod,
 };

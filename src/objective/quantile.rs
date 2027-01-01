@@ -5,6 +5,7 @@
 use super::absolute::residual_scales;
 use super::{Expectiles, GradPair, Loss, Quantiles, fit_stump, weighted_label_mean};
 use crate::K_RT_EPS_F32;
+use crate::config::QuantileKernel;
 use crate::error::Result;
 use crate::metric::EvalMetric;
 
@@ -33,6 +34,7 @@ const MIN_SURROGATE_RATIO: f32 = 3.0e-4;
 pub(crate) struct Quantile {
     levels: Quantiles,
     alpha: Vec<f32>,
+    kernel: QuantileKernel,
 }
 
 impl Quantile {
@@ -41,7 +43,13 @@ impl Quantile {
         Quantile {
             alpha: levels.alpha_f32(),
             levels,
+            kernel: QuantileKernel::Logistic,
         }
+    }
+
+    pub(crate) fn with_kernel(mut self, kernel: QuantileKernel) -> Self {
+        self.kernel = kernel;
+        self
     }
 
     /// The loss at the quantile levels `alpha` (XGBoost `quantile_alpha`).
@@ -60,15 +68,22 @@ impl Quantile {
 /// One output's smoothed pinball pair for residual `r`, scale `s`, level
 /// `alpha`, and row weight `w` (XGBoost `QuantileRegression::GetGradient`).
 #[inline]
-fn quantile_pair(r: f32, s: f32, alpha: f32, w: f32) -> GradPair {
+fn quantile_pair(r: f32, s: f32, alpha: f32, w: f32, kernel: QuantileKernel) -> GradPair {
     if s.is_nan() || s <= 0.0 || w == 0.0 {
         return GradPair::new(0.0, 0.0);
     }
     let x = r / (SMOOTHING_SCALE * s);
-    let tanh_x = x.tanh();
-    let ratio = if x == 0.0 { 1.0 } else { tanh_x / x };
+    let (slope, at_zero) = match kernel {
+        QuantileKernel::Logistic => (x.tanh(), 1.0),
+        QuantileKernel::Uniform => (x.clamp(-1., 1.), 1.0),
+        QuantileKernel::Epanechnikov => {
+            let t = x.clamp(-1., 1.);
+            (t * (1.5 - 0.5 * t * t), 1.5)
+        }
+    };
+    let ratio = if x == 0.0 { at_zero } else { slope / x };
     let ratio = ratio.max(MIN_SURROGATE_RATIO);
-    let grad = 0.5 * s * (tanh_x + 1.0 - 2.0 * alpha);
+    let grad = 0.5 * s * (slope + 1.0 - 2.0 * alpha);
     let hess = 0.5 / SMOOTHING_SCALE * ratio;
     GradPair::new(w * grad, w * hess)
 }
@@ -212,7 +227,7 @@ impl Loss for Quantile {
                     let y = labels[i];
                     let w = weights.map_or(1.0, |ws| ws[i]);
                     for j in 0..k {
-                        out_row[j] = quantile_pair(row[j] - y, scales[j], alpha[j], w);
+                        out_row[j] = quantile_pair(row[j] - y, scales[j], alpha[j], w, self.kernel);
                     }
                 }
             },
@@ -448,6 +463,19 @@ mod tests {
     use crate::objective::Objective;
     use crate::objective::{base_margins, gradient_pairs};
     use crate::training::Trainer;
+
+    #[test]
+    fn compact_kernel_slopes_and_curvatures() {
+        use QuantileKernel::{Epanechnikov, Uniform};
+        for (kernel, at_zero, at_half) in [(Uniform, 1., 0.5), (Epanechnikov, 1.5, 0.6875)] {
+            let pair = |x| quantile_pair(x * SMOOTHING_SCALE, 1., 0.5, 1., kernel);
+            assert_eq!(pair(0.), GradPair::new(0., 12.5 * at_zero));
+            assert_eq!(pair(0.5), GradPair::new(0.5 * at_half, 25. * at_half));
+            assert_eq!(pair(-0.5).grad, -pair(0.5).grad);
+            assert_eq!(pair(2.), GradPair::new(0.5, 6.25));
+            assert_eq!(quantile_pair(1., 0., 0.9, 1., kernel), GradPair::default());
+        }
+    }
 
     #[test]
     fn alpha_lists_are_validated() {

@@ -330,6 +330,7 @@ mod tests {
             exceedance_weight: None,
             shared_tree_seed: None,
             seed: 0,
+            quantile_kernel: crate::config::QuantileKernel::Logistic,
         };
         assert_eq!(objective.build_loss(&context(1)).unwrap().n_outputs(), 2);
         assert!(matches!(

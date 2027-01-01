@@ -1,3 +1,6 @@
+mod common;
+
+use common::{invalid_data, invalid_param};
 use hessboost::model::adaptive::{AdaptiveEnsemble, Score};
 use hessboost::prelude::*;
 
@@ -50,15 +53,31 @@ fn invalid_feedback_is_atomic_and_extreme_losses_are_stable() -> Result<()> {
     let new = || AdaptiveEnsemble::new(2, Score::Squared, f64::MAX, &[1.]);
     let mut mix = new()?;
     let mut f = mix.combine(&[f32::MAX, -f32::MAX])?;
-    assert!(new()?.update(&mut f, 1.).is_err());
-    assert!(mix.update(&mut f, f32::NAN).is_err());
+    assert_eq!(invalid_param(new()?.update(&mut f, 1.)), "forecast");
+    assert_eq!(invalid_data(mix.update(&mut f, f32::NAN)), ("label", None));
     assert_eq!(mix.weights(), [0.5, 0.5]);
     mix.update(&mut f, f32::MAX)?;
-    assert!(mix.update(&mut f, -f32::MAX).is_err());
+    assert_eq!(invalid_param(mix.update(&mut f, -f32::MAX)), "forecast");
     assert_eq!(mix.weights(), [1., 0.]);
-    assert!(mix.combine(&[1.]).is_err());
-    assert!(mix.combine(&[f32::NAN, 0.]).is_err());
-    assert!(AdaptiveEnsemble::new(2, Score::Absolute, 1., &[0.]).is_err());
-    assert!(AdaptiveEnsemble::new(2, Score::Pinball(1.), 1., &[1.]).is_err());
+    assert!(matches!(
+        mix.combine(&[1.]),
+        Err(HessboostError::DimensionMismatch {
+            what: "members",
+            expected: 2,
+            got: 1,
+        })
+    ));
+    assert_eq!(
+        invalid_data(mix.combine(&[f32::NAN, 0.])),
+        ("members", None)
+    );
+    assert_eq!(
+        invalid_param(AdaptiveEnsemble::new(2, Score::Absolute, 1., &[0.])),
+        "half_lives"
+    );
+    assert_eq!(
+        invalid_param(AdaptiveEnsemble::new(2, Score::Pinball(1.), 1., &[1.])),
+        "alpha"
+    );
     Ok(())
 }

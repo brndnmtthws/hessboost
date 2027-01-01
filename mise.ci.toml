@@ -1,4 +1,6 @@
 # Loaded in CI only (MISE_ENV=ci in .github/workflows/).
+min_version = "2026.12.23"
+
 [env]
 # rustup keeps toolchains in $RUSTUP_HOME, outside mise's data directory,
 # and mise's `rust` install is only a link to rustup's proxies. mise-action

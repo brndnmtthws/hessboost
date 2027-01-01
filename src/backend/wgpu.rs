@@ -4,7 +4,7 @@
 //!
 //! Two paths have GPU implementations; everything else stays on the CPU:
 //!
-//! - **Prediction** ([`GpuModel`](crate::backend::wgpu::GpuModel), from
+//! - **Prediction** ([`GpuModel`], from
 //!   [`BoostedModel::to_wgpu`](crate::model::BoostedModel::to_wgpu)): every
 //!   row walks the compact forest arena on the GPU, one thread per row,
 //!   adding each tree's leaf value in tree order. Each call uploads its rows
@@ -29,9 +29,8 @@
 //! `metal`, `dx12`) restricts the API, `WGPU_POWER_PREF=low` prefers an
 //! integrated GPU, as in wgpu itself. The adapter must offer 64-bit shader
 //! integers (`SHADER_INT64`: desktop Vulkan and DirectX 12 drivers, Apple
-//! GPUs from Metal 2.3 on, lavapipe);
-//! [`unavailable_reason`](crate::backend::wgpu::unavailable_reason) says why
-//! none was usable.
+//! GPUs from Metal 2.3 on, lavapipe); [`unavailable_reason`] says why none
+//! was usable.
 //!
 //! # Determinism
 //!
@@ -80,7 +79,7 @@
 //! permits reassociating them, so the backend checks once per process with
 //! a chain of additions that any reassociation changes and refuses
 //! [`to_wgpu`](crate::model::BoostedModel::to_wgpu) on an adapter that
-//! fails it ([`prediction_available`](crate::backend::wgpu::prediction_available)
+//! fails it ([`prediction_available`]
 //! is then `false`; training, which only adds integers, stays available).
 //! That check is a probe, not a proof.
 //!
@@ -91,7 +90,7 @@
 //!   must each fit one storage buffer binding (`max_storage_buffer_binding_size`,
 //!   128 MiB on lavapipe and on wgpu's default limits, usually gigabytes on a
 //!   GPU); a dataset that does not is refused.
-//! - [`GpuModel`](crate::backend::wgpu::GpuModel) refuses `gblinear` and `linear_tree` models (they do not
+//! - [`GpuModel`] refuses `gblinear` and `linear_tree` models (they do not
 //!   predict through the compact forest), and a model trained with model
 //!   shrinkage predicts on the CPU.
 //! - The gradient slice is converted and re-uploaded once per tree (16
@@ -793,7 +792,10 @@ impl Context {
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
             encode(&mut encoder);
-            let submission = self.queue.submit([encoder.finish()]);
+            let submission = self
+                .queue
+                .submit([encoder.finish()])
+                .ok_or_else(|| HessboostError::gpu("the GPU command was not submitted"))?;
             self.device
                 .poll(wgpu::PollType::Wait {
                     submission_index: Some(submission),

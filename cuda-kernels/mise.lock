@@ -3,17 +3,17 @@
 lockfile_version = 3
 
 [[tools."cargo:https://github.com/NVIDIA/cuda-rust"]]
-version = "rev:a73ec6ef7fe2922c93f5d1e1f2e3de67c891a760"
+version = "rev:32b93c104dc6e6445a9884f8e16f4862f2da951f"
 backend = "cargo:https://github.com/NVIDIA/cuda-rust"
-specifiers = ["rev:a73ec6ef7fe2922c93f5d1e1f2e3de67c891a760"]
+specifiers = ["rev:32b93c104dc6e6445a9884f8e16f4862f2da951f"]
 
 [tools."cargo:https://github.com/NVIDIA/cuda-rust".options]
 crate = "cargo-oxide"
 
 [[tools.rust]]
-version = "nightly-2026-08-28"
+version = "1.99.1"
 backend = "core:rust"
-specifiers = ["nightly-2026-08-28"]
+specifiers = ["1.99.1"]
 
 [tools.rust.options]
 components = "clippy,llvm-tools,rust-src,rustc-dev"

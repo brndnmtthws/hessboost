@@ -1,0 +1,5 @@
+[env]
+# cuda-oxide 0.5 pins stable Rust but uses unstable proc macros and f16.
+# `cargo oxide` sets this for its builds; plain `cargo clippy` needs it
+# only for these two dependencies of the standalone kernel crate.
+RUSTC_BOOTSTRAP = "cuda_macros,cuda_device"

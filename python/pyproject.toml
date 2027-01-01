@@ -1,5 +1,5 @@
 [build-system]
-requires = ["maturin>=1.15,<2"]
+requires = ["maturin>=1.17.3,<2"]
 build-backend = "maturin"
 
 [project]
@@ -60,7 +60,7 @@ Changelog = "https://github.com/brndnmtthws/hessboost/releases"
 
 [dependency-groups]
 test = [
-  "pytest>=9.1",
+  "pytest>=9.2",
   # CI's `pyright --verifytypes` checks the installed wheel's public types.
   "pyright>=1.1.414",
   "pandas>=2.2",
@@ -73,14 +73,14 @@ test = [
 # ../ty.toml), plus what ty needs to resolve it.
 lint = [
   { include-group = "test" },
-  "ruff>=0.16.9",
-  "ty>=0.0.84",
+  "ruff>=0.17.8",
+  "ty>=1.5",
   "pandas-stubs>=2.2",
   "scipy-stubs>=1.14",
   # release.py's dependency.
-  "tomlkit>=0.13",
+  "tomlkit>=0.15.3",
 ]
-dev = [{ include-group = "lint" }, "maturin>=1.15,<2"]
+dev = [{ include-group = "lint" }, "maturin>=1.17.3,<2"]
 
 [tool.maturin]
 # Every build (maturin CLI, `uv sync`/`uv run`, pip from the sdist) uses the

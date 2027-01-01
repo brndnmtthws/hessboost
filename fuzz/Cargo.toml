@@ -8,10 +8,10 @@ edition = "2024"
 cargo-fuzz = true
 
 [dependencies]
-libfuzzer-sys = "0.4"
-xxhash-rust = { version = "0.8", features = ["xxh64"] }
+libfuzzer-sys = "0.4.13"
+xxhash-rust = { version = "0.8.21", features = ["xxh64"] }
 # The train target builds XGBoost-form parameter maps.
-serde_json = "1.0"
+serde_json = "1.0.158"
 
 [dependencies.hessboost]
 path = ".."

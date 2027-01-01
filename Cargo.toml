@@ -2,7 +2,7 @@
 name = "hessboost"
 version = "0.4.10"
 edition = "2024"
-rust-version = "1.93"
+rust-version = "1.95"
 license = "Apache-2.0"
 repository = "https://github.com/brndnmtthws/hessboost"
 authors = ["Brenden Matthews <brenden@brndn.io>"]
@@ -31,30 +31,27 @@ include = [
 features = ["wgpu"]
 
 [dependencies]
-rayon = "1.12"
-serde = { version = "1.0", features = ["derive"] }
+rayon = "1.12.0"
+serde = { version = "1.0.230", features = ["derive"] }
 # `float_roundtrip`: native JSON models store `f64` fields (linear-leaf
 # coefficients, objective parameters), which the default parser can misread
 # by an ulp.
-serde_json = { version = "1.0", features = ["float_roundtrip"] }
-zstd = { version = "0.14", default-features = false }
+serde_json = { version = "1.0.158", features = ["float_roundtrip"] }
+zstd = { version = "0.14.6", default-features = false }
 
 # `wgpu`'s own backends: Vulkan (Linux, Windows, Android), Metal (macOS),
 # DirectX 12 (Windows); GL is left out (no 64-bit integers). `bytemuck`
 # casts plain-data slices to the bytes the GPU buffers take, so the backend
-# has no `unsafe`; `parking_lot` is the lock the backend's pools use. Both
-# are already in wgpu's dependency tree.
-wgpu = { version = "30", default-features = false, features = [
+# has no `unsafe`; `parking_lot` is the lock the backend's pools use.
+wgpu = { version = "31.0.1", default-features = false, features = [
     "std",
-    "parking_lot",
     "vulkan",
     "metal",
     "dx12",
     "wgsl",
 ], optional = true }
-bytemuck = { version = "1.22", features = ["derive"], optional = true }
-# 0.13 requires Rust 1.95; keep the crate's 1.93 MSRV.
-parking_lot = { version = "0.12", optional = true }
+bytemuck = { version = "1.25.2", features = ["derive"], optional = true }
+parking_lot = { version = "0.13.0", optional = true }
 
 [features]
 # Native Metal acceleration for histogram training and prediction on
@@ -75,11 +72,11 @@ wgpu = ["dep:wgpu", "dep:bytemuck", "dep:parking_lot"]
 cuda = ["dep:cuda-core", "dep:parking_lot"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
-cuda-core = { version = "0.5", optional = true }
+cuda-core = { version = "0.5.1", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2 = { version = "0.6", default-features = false, features = ["std"], optional = true }
-objc2-metal = { version = "0.3", default-features = false, features = [
+objc2 = { version = "0.6.5", default-features = false, features = ["std"], optional = true }
+objc2-metal = { version = "0.3.2", default-features = false, features = [
     "std",
     "MTLDevice",
     "MTLCommandQueue",
@@ -93,16 +90,16 @@ objc2-metal = { version = "0.3", default-features = false, features = [
     "MTLBuffer",
     "MTLTypes",
 ], optional = true }
-objc2-foundation = { version = "0.3", default-features = false, features = [
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
     "NSString",
 ], optional = true }
 
 [dev-dependencies]
 criterion = "0.8.2"
-proptest = "1.11"
-approx = "0.5.1"
-rand = "0.10.3"
+proptest = "1.12.0"
+approx = "0.7.2"
+rand = "0.10.5"
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

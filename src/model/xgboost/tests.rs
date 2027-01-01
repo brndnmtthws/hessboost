@@ -338,6 +338,39 @@ fn poisson_intercept_floor_and_bound_follow_file_generation() {
 }
 
 #[test]
+fn legacy_log_intercepts_export_only_when_representable() {
+    let d = DMatrix::from_dense(&[0.0, 1.0], 2, 1).unwrap();
+    for name in ["count:poisson", "reg:tweedie", "survival:cox"] {
+        let mut doc = hand_stump();
+        doc["learner"]["objective"] = json!({"name": name});
+        for format in [ModelFormat::XgboostJson, ModelFormat::XgboostUbjson] {
+            for score in ["[1e-9]", "[1e-6]"] {
+                model_param(&mut doc)["base_score"] = json!(score);
+                let bytes = match format {
+                    ModelFormat::XgboostJson => serde_json::to_vec(&doc).unwrap(),
+                    _ => ubjson::encode(&doc, &xgboost_typed_array).unwrap(),
+                };
+                let model = BoostedModel::decode(&bytes, format).unwrap();
+                let expected = model.predict_margin(&d, ..).unwrap();
+                let formats = if score == "[1e-9]" {
+                    assert_eq!(model.base_score(), 1e-9f32.ln());
+                    assert_format_error(model.encode(format), name);
+                    &[ModelFormat::Binary, ModelFormat::Json][..]
+                } else {
+                    assert_eq!(model.base_score(), 1e-6f32.ln());
+                    &[format][..]
+                };
+                for &output in formats {
+                    let bytes = model.encode(output).unwrap();
+                    let restored = BoostedModel::decode(&bytes, output).unwrap();
+                    assert_eq!(restored.predict_margin(&d, ..).unwrap(), expected, "{name}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn unsupported_log1p_link_is_not_imported_as_raw_margins() {
     let mut doc = hand_stump();
     doc["version"] = json!([3, 5, 0]);

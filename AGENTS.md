@@ -539,6 +539,8 @@ request, not the docs.
   - XGBoost JSON/UBJSON export adds an average's divisor as the tree key
     `hessboost_leaf_divisor` (only when not 1), which import reads back and
     XGBoost ignores (and drops on its own re-save).
+    Preserve pre-3.5 Poisson, Tweedie and Cox intercepts on import; refuse
+    XGBoost export below the 3.5 floor (`ln(1e-6)` in margin space).
   - Compact (`HBTD`, `model/compact/`): section-table metadata; a bit
     stream change bumps its version byte (1).
   - Diffusion (`HBDM`, `diffusion/format.rs`): the shared container framing

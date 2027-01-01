@@ -33,18 +33,34 @@ pub(super) fn build_objective(
     }
 }
 
+/// Objectives for which XGBoost 3.5 floors `base_score` before taking logs.
+fn floors_intercept(objective: &dyn Loss) -> bool {
+    matches!(
+        objective.name(),
+        "count:poisson" | "reg:tweedie" | "survival:cox"
+    )
+}
+
 /// Render the per-output margin intercepts as XGBoost 3.x's `base_score`
 /// vector string, `"[v0,v1,...]"`, in the space XGBoost stores it in: the
 /// whole row mapped through [`Loss::margins_to_probs`], the inverse of
 /// the objective's `ProbToMargin`. Multiclass (softmax) values pass through
 /// unchanged, since XGBoost's softmax `ProbToMargin` is the identity while
 /// its transform normalizes across classes.
-pub(super) fn format_base_score(margins: &[f32], objective: &dyn Loss) -> String {
+pub(super) fn format_base_score(margins: &[f32], objective: &dyn Loss) -> Result<String> {
+    // Compare in margin space: exp(ln(1e-6)) can round below the floor.
+    if floors_intercept(objective) && margins.iter().any(|&m| m < crate::K_RT_EPS_F32.ln()) {
+        return Err(HessboostError::model_format(format!(
+            "XGBoost 3.5 would raise the `{}` base_score to 1e-6 and change predictions; \
+             save the model in the native binary or JSON format",
+            objective.name()
+        )));
+    }
     let mut stored = margins.to_vec();
     if !matches!(objective.name(), "multi:softmax" | "multi:softprob") {
         objective.margins_to_probs(&mut stored);
     }
-    format_float_vector(stored)
+    Ok(format_float_vector(stored))
 }
 
 /// Most outputs a single `base_score` entry is broadcast to. A document's
@@ -93,7 +109,7 @@ pub(super) fn parse_base_score(
         }
     };
     if let Some(obj) = objective {
-        if legacy && matches!(obj.name(), "count:poisson" | "reg:tweedie" | "survival:cox") {
+        if legacy && floors_intercept(obj) {
             crate::objective::log_link(&mut values);
         } else {
             obj.probs_to_margins(&mut values);

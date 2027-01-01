@@ -101,6 +101,7 @@ pub(super) fn model_to_value(model: &BoostedModel) -> Result<Value> {
              cannot export"
         )));
     }
+    let base_score = format_base_score(model.base_scores(), &*objective_impl)?;
     let n_trees = model.effective_num_trees();
     let per_iteration = model.trees_per_iteration();
 
@@ -155,8 +156,6 @@ pub(super) fn model_to_value(model: &BoostedModel) -> Result<Value> {
         let weight_drop: Vec<Value> = (0..n_trees).map(|t| json!(model.tree_weight(t))).collect();
         booster_model["weight_drop"] = Value::Array(weight_drop);
     }
-
-    let base_score = format_base_score(model.base_scores(), &*objective_impl);
 
     Ok(json!({
         "version": [3, 5, 0],

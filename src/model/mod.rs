@@ -358,6 +358,8 @@
 //! normalizes across classes. For `count:poisson`, `reg:tweedie` and
 //! `survival:cox`, XGBoost 3.5 floors intercepts at `1e-6` before taking
 //! the logarithm. Import preserves smaller intercepts in pre-3.5 files.
+//! XGBoost export refuses them because reloading would change predictions.
+//! Save such models in native binary or JSON instead.
 //!
 //! `learner_model_param.num_target` is XGBoost's output count
 //! (`ObjFunction::Targets`): [`BoostedModel::n_outputs`] for non-multiclass

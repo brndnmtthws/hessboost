@@ -600,6 +600,10 @@ request, not the docs.
   `transform_margin`) also never enter rayon, which the Python bindings'
   plain `detach` relies on in a forked child (`tests/row_prediction_pool.rs`;
   allocations: `tests/row_prediction_alloc.rs`).
+- **Competing risks:** `competing_risks` fits `multi:softprob` on
+  subject-period rows with a final interval index. Class zero means
+  event-free; event causes are zero-based outside the booster. A censor
+  contributes only complete intervals. Keep the grid with the model.
 - **Loss/metric hooks:** training and evaluation read data only via
   `MetaInfo` hooks (`Loss::gradient_info`, `base_margins_info`,
   `eval_transform`, `validate_info`, `requires_labels`;

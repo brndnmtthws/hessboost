@@ -368,11 +368,13 @@ assignment with precomputed cuts (`bins`, including the cuts clone). Arguments:
 ```sh
 RAYON_NUM_THREADS=1 cargo run --release --example bench_cpu -- \
   predict 8 30 100 6 1 5 dense 10000
-# operation rows features rounds depth colsample repeats [dense|sparse] [training_rows]
+# operation rows features rounds depth colsample repeats [dense|partial|sparse] [training_rows] [subsample]
 ```
 
 Prediction training size is independent of batch size (at least 10,000 by
-default). `sparse` means a NaN-filled dense matrix, not CSR. Small-batch
+default). `partial` and `sparse` are dense matrices with about 5% and 60%
+missing entries respectively. `row` calls `predict_margin_row_into` on
+each row, reusing the output buffer. `subsample` defaults to 1. Small-batch
 prediction below 16 rows records the per-call time over 1,000 calls; 16–1,023
 rows averages 100 calls, and larger batches time one call. One warmup measurement
 is discarded per process. Prediction and serialized-model checksums are

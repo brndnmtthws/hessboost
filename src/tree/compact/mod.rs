@@ -38,12 +38,15 @@
 //! Symmetric trees (one split per level) are additionally indexed by
 //! [`SymmetricTables`], whose bit-pattern walk replaces the per-node walk for
 //! full lane groups and reaches the same arena leaves.
+//! For other shallow numeric trees, [`shallow`] can select between both
+//! subtrees' values across a full group in parallel.
 //!
 //! The single-row methods walk [`RowForest`] instead: shallow numeric trees
 //! as complete binary trees in heap order (see [`row`]), with this arena
 //! for the trees that layout cannot hold.
 
 mod row;
+mod shallow;
 
 pub(crate) use row::{RowForest, RowWalk};
 
@@ -1064,15 +1067,28 @@ impl CompactForest {
             rows,
         } = block;
         assert!(rows == 0 || out.len() > (rows - 1) * stride);
-        if let Some(symmetric) = self.symmetric.get(t) {
+        let meta = self.trees[t];
+        let symmetric = self.symmetric.get(t);
+        if symmetric.is_some() || stride == 1 && shallow::applies(meta, rows) {
             let groups = rows / LANES;
             assert!(
                 lanes.len() >= groups * FEATURE_LANES * n_cols
                     && tail.len() >= (rows - groups * LANES) * n_cols,
                 "row block holds fewer rows than requested"
             );
-            self.trees[t].check_width(n_cols);
-            symmetric.accumulate(lanes, groups, FEATURE_LANES * n_cols, weight, out, stride);
+            meta.check_width(n_cols);
+            if let Some(symmetric) = symmetric {
+                symmetric.accumulate(lanes, groups, FEATURE_LANES * n_cols, weight, out, stride);
+            } else {
+                shallow::accumulate(
+                    &self.nodes,
+                    meta,
+                    lanes,
+                    FEATURE_LANES * n_cols,
+                    weight,
+                    &mut out[..groups * LANES],
+                );
+            }
             for (i, row) in tail
                 .chunks_exact(n_cols)
                 .take(rows - groups * LANES)

@@ -282,6 +282,20 @@ pub(super) fn by_features<E: Bucket, V: RowValue<E>>(
         });
 }
 
+/// The selected features' disjoint slices, paired with their feature ids.
+pub(super) fn selected_slices<'a, E>(
+    ghist: &GHistIndex,
+    out: &'a mut [E],
+    features: &[u32],
+) -> Vec<(usize, &'a mut [E])> {
+    feature_slices(ghist, out, 1)
+        .into_iter()
+        .enumerate()
+        .filter(|(f, _)| features.binary_search(&(*f as u32)).is_ok())
+        .map(|(f, (_, slice))| (f, slice))
+        .collect()
+}
+
 /// Build only a tree pool's features. Every selected bin retains the same
 /// row-order chain as the full build; unselected slices are never touched.
 pub(super) fn by_selected_features<E: Bucket, V: RowValue<E>>(
@@ -292,12 +306,7 @@ pub(super) fn by_selected_features<E: Bucket, V: RowValue<E>>(
     out: &mut [E],
     features: &[u32],
 ) {
-    let mut slices: Vec<_> = feature_slices(ghist, out, 1)
-        .into_iter()
-        .enumerate()
-        .filter(|(f, _)| features.binary_search(&(*f as u32)).is_ok())
-        .map(|(f, (_, slice))| (f, slice))
-        .collect();
+    let mut slices = selected_slices(ghist, out, features);
     let len = match rows {
         SweepRows::Range(range) => range.len(),
         SweepRows::Subset(rows) => rows.len(),

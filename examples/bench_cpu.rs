@@ -1,8 +1,9 @@
 //! Deterministic CPU benchmark. Run with `RAYON_NUM_THREADS` fixed.
 //! Arguments: operation rows features rounds depth colsample repeats
-//! `[dense|sparse] [training_rows]`. Prediction trains on at least 10,000 rows
-//! by default, independently of its batch size. Sparse means NaN-filled dense
-//! input, not CSR. Operations: train, train-cold, predict, cuts, bins.
+//! `[dense|partial|sparse] [training_rows] [subsample]`. Prediction trains on
+//! at least 10,000 rows by default, independently of its batch size. Partial
+//! and sparse use NaN-filled dense input. Operations: train, train-cold,
+//! predict, row, cuts, bins.
 use hessboost::internals::{GHistIndex, HistCuts};
 use hessboost::model::ModelFormat;
 use hessboost::prelude::*;
@@ -25,12 +26,16 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let repeats = get(7, 7)?;
     let layout = args.get(8).map_or("dense", String::as_str);
     let sparse = layout == "sparse";
-    let training_rows = get(9, if op == "predict" { n.max(10_000) } else { n })?;
-    if !matches!(op, "train" | "train-cold" | "predict" | "cuts" | "bins")
-        || !matches!(layout, "dense" | "sparse")
+    let predict = matches!(op, "predict" | "row");
+    let training_rows = get(9, if predict { n.max(10_000) } else { n })?;
+    let subsample: f64 = args.get(10).map_or(Ok(1.0), |s| s.parse())?;
+    if !matches!(
+        op,
+        "train" | "train-cold" | "predict" | "row" | "cuts" | "bins"
+    ) || !matches!(layout, "dense" | "partial" | "sparse")
     {
         return Err(
-            "operation must be train, train-cold, predict, cuts or bins; layout must be dense or sparse".into(),
+            "operation must be train, train-cold, predict, row, cuts or bins; layout must be dense, partial or sparse".into(),
         );
     }
     if n == 0 || f == 0 || rounds == 0 || depth == 0 || repeats == 0 || training_rows == 0 {
@@ -59,7 +64,9 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             if j < 5 {
                 y[i] += *value * (j + 1) as f32;
             }
-            if sparse && (i * 7 + j * 3) % 5 >= 2 {
+            if sparse && (i * 7 + j * 3) % 5 >= 2
+                || layout == "partial" && j % 4 == 0 && (i / 100 + j).is_multiple_of(5)
+            {
                 *value = f32::NAN;
             }
         }
@@ -96,22 +103,43 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .max_depth(depth)
         .eta(0.1)
         .colsample_bytree(colsample)
+        .subsample(subsample)
         .build()?;
     // Also populates the shared matrix's bin cache before every timed train.
     let model = train(&params, &data, rounds)?;
     let model_checksum = checksum(model.encode(ModelFormat::Json)?.into_iter().map(u64::from));
-    let iterations_per_sample = if op == "predict" && n < 16 {
+    let iterations_per_sample = if predict && n < 16 {
         1000
-    } else if op == "predict" && n < 1024 {
+    } else if predict && n < 1024 {
         100
     } else {
         1
     };
     let mut samples = Vec::new();
     let mut reference_checksum = None;
+    let mut margins = if op == "row" {
+        vec![0.0; n]
+    } else {
+        Vec::new()
+    };
     for run in 0..=repeats {
         let start = Instant::now();
-        let predictions = if op == "predict" {
+        let batch;
+        let predictions = if op == "row" {
+            for _ in 0..iterations_per_sample {
+                for (row, dst) in x.chunks_exact(f).zip(margins.as_chunks_mut::<1>().0) {
+                    model.predict_margin_row_into(
+                        black_box(row),
+                        Iterations::Best,
+                        black_box(dst),
+                    )?;
+                }
+            }
+            if run > 0 {
+                samples.push(start.elapsed().as_secs_f64() / f64::from(iterations_per_sample));
+            }
+            margins.as_slice()
+        } else if op == "predict" {
             let mut predictions =
                 black_box(model.predict_margin(black_box(&prediction_data), Iterations::Best)?);
             for _ in 1..iterations_per_sample {
@@ -121,7 +149,8 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             if run > 0 {
                 samples.push(start.elapsed().as_secs_f64() / f64::from(iterations_per_sample));
             }
-            predictions
+            batch = predictions;
+            batch.as_slice()
         } else {
             let fresh;
             let training_data = if op == "train-cold" {
@@ -145,14 +174,10 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 ),
                 model_checksum
             );
-            trained.predict_margin(&prediction_data, Iterations::Best)?
+            batch = trained.predict_margin(&prediction_data, Iterations::Best)?;
+            batch.as_slice()
         };
-        let actual = checksum(
-            predictions
-                .as_slice()
-                .iter()
-                .map(|value| u64::from(value.to_bits())),
-        );
+        let actual = checksum(predictions.iter().map(|value| u64::from(value.to_bits())));
         assert_eq!(
             *reference_checksum.get_or_insert(actual),
             actual,
@@ -161,7 +186,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     }
     println!(
         "{}",
-        serde_json::json!({"op":op,"rows":n,"training_rows":training_rows,"features":f,"rounds":rounds,"depth":depth,"colsample":colsample,"sparse":sparse,"threads":rayon::current_num_threads(),"iterations_per_sample":iterations_per_sample,"training_bin_cache":if op == "train-cold" { "cold" } else { "warm" },"seconds":samples,"checksum":format!("{:016x}",reference_checksum.unwrap()),"model_checksum":format!("{model_checksum:016x}")})
+        serde_json::json!({"op":op,"rows":n,"training_rows":training_rows,"features":f,"rounds":rounds,"depth":depth,"colsample":colsample,"subsample":subsample,"layout":layout,"sparse":sparse,"threads":rayon::current_num_threads(),"iterations_per_sample":iterations_per_sample,"training_bin_cache":if op == "train-cold" { "cold" } else { "warm" },"seconds":samples,"checksum":format!("{:016x}",reference_checksum.unwrap()),"model_checksum":format!("{model_checksum:016x}")})
     );
     Ok(())
 }

@@ -56,6 +56,8 @@
 //! finite-sample split-conformal guarantee above does not apply; see
 //! [`online`] for the bounded-score immediate-feedback conditions and the
 //! limits on delayed and conditional coverage.
+//! [`online::bands`] handles independent tail targets, location bias,
+//! block feedback and checkpointing of pending bands.
 //!
 //! # Example
 //!

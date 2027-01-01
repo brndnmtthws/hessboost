@@ -45,7 +45,8 @@
 //! API prevents using future labels, but makes **no general delayed-feedback
 //! coverage claim**. Validate calibration at the actual deployment delays.
 //!
-//! State and receipts are process-local, not serialized. Calls never enter
+//! [`OnlineCalibrator`] state and receipts are process-local. For asymmetric
+//! bands with persistence and out-of-order feedback see [`bands`]. Calls never enter
 //! Rayon. Updates allocate nothing; issuing a linear forecast owns one
 //! feature snapshot so several forecasts can remain outstanding.
 //!
@@ -74,6 +75,8 @@ use std::sync::Arc;
 
 use crate::check::{ensure, positive};
 use crate::error::{HessboostError, Result};
+
+pub mod bands;
 
 /// Validated configuration for scalar or linear online quantile tracking.
 #[derive(Debug, Clone)]

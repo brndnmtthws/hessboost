@@ -183,7 +183,7 @@ See [`python/README.md`](python/README.md).
   (tree weights, outputs, depths, and nodes, `gblinear` weights, model-shrinkage records).
 - **Interchange:** Native binary and JSON formats, XGBoost JSON/UBJSON import/export, LightGBM model import, and models embedded in the binary at compile time.
 - **Modern modeling (opt-in):**
-  - [Conformal intervals](https://docs.rs/hessboost/latest/hessboost/conformal/): Held-out finite-sample marginal coverage under exchangeability, plus model-independent scalar/linear online score calibration.
+  - [Conformal intervals](https://docs.rs/hessboost/latest/hessboost/conformal/): Held-out finite-sample marginal coverage under exchangeability, scalar/linear online score calibration, and checkpointable asymmetric bands with per-horizon bias and block updates.
   - [Boulevard inference](https://docs.rs/hessboost/latest/hessboost/inference/): Asymptotic confidence and prediction intervals for `f(x)`.
   - [Explainable boosting machines](https://docs.rs/hessboost/latest/hessboost/ebm/): Interpretable cyclic GAM/GA²M models with shape-function confidence bands.
   - [Distributional boosting](https://docs.rs/hessboost/latest/hessboost/objective/distributional/): Full predictive distributions per row (`dist:normal`, `dist:gamma`, `dist:student_t` for heavy-tailed targets with learned degrees of freedom, etc.).
@@ -203,7 +203,8 @@ See [`python/README.md`](python/README.md).
 - Approximate in-place updates are designed for incremental shifts (under ~1% of rows); larger changes benefit from a retrain. Under row or column subsampling they keep each tree's samples rather than redrawing them (the exact mode redraws, as a retrain does); resuming a model from a saved file in the approximate mode after an approximate update under `subsample` is unsupported (refused on a best-effort basis), and `colsample_bylevel`/`colsample_bynode` and gradient-based sampling need the exact mode.
 - Online updates refuse averaged models in either mode: update the constituent models, then average; a one-member average with unit-divisor trees is resumable.
 - Asymptotic Boulevard inference and prediction intervals require specific noise and structure assumptions; see the [`inference` docs](https://docs.rs/hessboost/latest/hessboost/inference/#validation) for conditions and empirical coverage validation.
-- Online calibration accepts delayed feedback in issue order but does not claim general delayed or conditional coverage. Its state and forecast receipts are not serialized. `exceedance-brier` scores a finite threshold grid, not full CRPS.
+- Online calibration has no general delayed or conditional coverage guarantee. Scalar/linear receipts are process-local and ordered. The band tracker accepts out-of-order and missing labels and retains pending forecasts until resolved.
+- `exceedance-brier` scores a finite threshold grid, not full CRPS.
 - An averaged model's trees record their member count, which hessboost's saves (native and
   XGBoost JSON/UBJSON) keep and refresh divides refreshed leaves by; XGBoost loads such files but
   drops the count when it saves them again, after which a refresh treats the trees as a plain sum.

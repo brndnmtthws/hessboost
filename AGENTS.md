@@ -348,6 +348,9 @@ request, not the docs.
   calibrator's mutex is locked only detached; short calls serialize without
   callbacks or Rayon, and a process-id check refuses inherited state in a
   forked child before touching its mutex.
+  `conformal::online::bands` is separate: stream ID and issue index,
+  pending bands in versioned JSON, arrival-order blocks (one horizon per
+  block), missing labels retired, corrections computed before commit.
 - **Ladder scoring:** `EvalMetric::ExceedanceBrier` / `exceedance-brier`
   borrows `exceedance_threshold`, requires two or more thresholds with
   finite width and positive representable trapezoid weights, and sums the

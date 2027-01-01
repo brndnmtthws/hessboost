@@ -199,6 +199,8 @@
 //!   - scalar/linear online score calibration with forecast-time receipts
 //!     for ordered delayed feedback ([`conformal::online`]); its coverage
 //!     assumptions differ from held-out split conformal;
+//!   - asymmetric bands with per-horizon location shifts, block updates,
+//!     missing labels and resumable pending forecasts ([`conformal::online::bands`]);
 //!   - Boulevard boosting (Zhou & Hooker, JMLR 2022) and its dropout
 //!     (BRAT-D) and parallel (BRAT-P) variants (Fang, Tan & Hooker, NeurIPS
 //!     2025) with CLT-based confidence intervals for `f(x)`, prediction and
@@ -311,8 +313,8 @@
 //! ### Not implemented
 //!
 //! - Distributed and external-memory training.
-//! - Serialization of online calibration state/receipts, out-of-order
-//!   calibration feedback, or general delayed/conditional coverage guarantees.
+//! - Serialization or out-of-order feedback for scalar/linear online score
+//!   calibration, or general delayed/conditional coverage guarantees.
 //! - Serialization of an [`OnlineModel`](training::online::OnlineModel)'s
 //!   update state: `from_model` rebuilds it by replay, which under
 //!   `subsample` cannot recover the row samples an approximate update kept.
